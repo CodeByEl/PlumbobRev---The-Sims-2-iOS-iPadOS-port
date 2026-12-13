@@ -2,6 +2,7 @@
  * aligned Android probe; only its isolated device exit status confirms PASS. */
 #include <assert.h>
 #include <setjmp.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,10 @@ uint32_t void_galloc(uint32_t);
 void void_gfree(uint32_t);
 uint32_t void_call_guest_this(uint32_t, uint32_t, int, const uint32_t *);
 int void_vm_readable(uint32_t, size_t);
+static int void_vm_writable(uint32_t a,size_t n){return void_vm_readable(a,n);}
+typedef void (*void_fn)(void);
+static void_fn void_dispatch_find(uint32_t a){(void)a;return NULL;}
+static void void_dispatch_add(uint32_t a,void_fn fn){(void)a;(void)fn;}
 void void_x87_push(double);
 static uint64_t void_monotonic_ns(void) {
     struct timespec now; assert(!clock_gettime(CLOCK_MONOTONIC, &now));

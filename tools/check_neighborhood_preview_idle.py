@@ -9,12 +9,12 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = r"""
 int main(void) {
  uint32_t family=0x140,second=0x240,bitmap=0x300;
- MEM32(family)=0xA0DDB040u;MEM32(family+12)=1;
+ MEM32(family)=0xA0DDB040u;MEM32(family+12)=0x500;
  MEM32(family+20)=bitmap;MEM32(family+4)=8;
- MEM32(bitmap)=0xA0E54460u;g_edi=family;
+ MEM32(bitmap)=0xA0E54460u;MEM32(0x600+16)=5;MEM32(0x500+0xE8)=1;g_edi=family;
  now_ns=1000000000ull;
  s2_defer_family_preview();
- MEM32(second)=0xA0DDB040u;MEM32(second+12)=1;
+ MEM32(second)=0xA0DDB040u;MEM32(second+12)=0x500;
  MEM32(second+20)=bitmap;MEM32(second+4)=9;g_edi=second;
  s2_defer_family_preview();s2_preview_frame_submitted();
  s2_preview_tick();assert(!draws&&refs==2); /* opening click already consumed */

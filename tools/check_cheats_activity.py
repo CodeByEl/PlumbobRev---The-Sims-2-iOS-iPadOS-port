@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import check_touch as T
 
 EXTRA = r'''
+ android.widget.Button ctrlButton;boolean ctrlLatched;
  Object neighborhoodSession;
  boolean isCastaway(){return false;}
  static boolean nativeNeighborhoodActive(boolean active){return true;}
@@ -71,6 +72,7 @@ def main():
         'private void showCheatGroups(','private void showCheatGroup(','private void showCheatConsole(',
         'private void handleCheatReceipt(','static void touchObjectControlsChanged(','static void touchCheatsRequested(',
         'private Button objectButton(','private void createObjectControls(','private void refreshObjectControls(',
+        'private void setCtrlLatched(', 'boolean touchBlockJustified(', 'static void logTouchDrop(',
         'private boolean ownsInput(','private void cancelTextSession(',
         'public void onBackPressed(','public void onWindowFocusChanged(','protected void onPause(',
         'protected void onResume(','protected void onDestroy(']

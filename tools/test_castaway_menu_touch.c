@@ -9,6 +9,7 @@ static void void_log(const char *format, ...) { (void)format; }
 #include <stdint.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -22,7 +23,13 @@ static void void_log(const char *format, ...) { (void)format; }
 #include "sims2_cs_drag.h"
 #ifdef FIXTURE_PACKET
 #include "input.h"
+uint32_t void_window_main(void);
 #endif
+
+uint32_t s2_reward_thumbnail(uint32_t w,uint32_t m){(void)w;(void)m;return 0;}
+int s2_reward_info(uint32_t t,uint32_t m){(void)t;(void)m;return 0;}
+void s2_reward_track(uint32_t t){(void)t;}
+
 int s2_cs_drag_busy(void) { return 0; }
 void s2_cs_drag_interrupt(uint32_t manager) { (void)manager; }
 /* This fixture has buttons/world windows, no editable text widgets. The
@@ -93,6 +100,8 @@ static int castaway = 1, has_picker = 1, native_picks, width = 800, height = 600
 static uint32_t chosen = BUTTON;
 static unsigned host_context, modal_depth, modal_enters, modal_leaves;
 static int pick_x, pick_y, pick_pending, pick_result;
+static int pick_radius;
+static unsigned pie_pick_logs;
 static unsigned pick_done, pick_serial;
 static uint64_t pick_point;
 static _Atomic unsigned cas_pan_epoch;
@@ -238,6 +247,26 @@ static int mock_wait(int *cond, int *lock, const struct timespec *ts)
     return 0;
 }
 
+/* These independent routes are outside this menu fixture. */
+#define S2_TOUCH_CAS 4u
+#define S2_TOUCH_FOCUSED_TEXT 1024u
+uint32_t s2_touch_cs_owner_manager(void);
+unsigned s2_cs_tracked_mode(uint32_t owner){(void)owner;return 0;}
+static int cs_qa_trace_enabled(void){return 0;}
+#ifndef FIXTURE_PACKET
+static int void_input_active(void){return 0;}
+#ifndef FIXTURE_GRANT
+static uint32_t void_window_main(void){return 1;}
+static void void_cs_post_input(uint32_t h,uint32_t m,uint32_t w,uint32_t l)
+{(void)h;(void)m;(void)w;(void)l;assert(0);}
+#endif
+#endif
+static uint32_t touch_open_pie(uint32_t m,uint32_t r){(void)m;(void)r;return 0;}
+static int touch_pie_pick(uint32_t p,uint32_t m,int *x,int *y,int s)
+{(void)p;(void)m;(void)x;(void)y;(void)s;assert(0);return 0;}
+static int touch_pie_outside(uint32_t p,uint32_t r,int *x,int *y)
+{(void)p;(void)r;(void)x;(void)y;assert(0);return 0;}
+
 /* INSERT PROPOSED CODE HERE */
 
 static unsigned s2_touch_context(void) { return host_context | (s2_touch_cs_modal_active() ? S2_TOUCH_MODAL : 0); }
@@ -276,6 +305,8 @@ static unsigned queue(void)
 }
 static void consume(unsigned serial, int kind)
 {
+    if(kind==1 && cs_touch.modal && cs_walk_button(chosen))kind|=65536;
+    if(pick_result!=kind)fprintf(stderr,"consume serial=%u expected=%d result=%d chosen=%x modal=%p\n",serial,kind,pick_result,chosen,(void*)cs_touch.modal);
     assert(!pick_lock && !pick_pending && pick_done == serial && pick_result == kind);
     assert(pick_point == (UINT64_C(19) << 32 | 11));
     cs_touch.waiting = 0;
@@ -284,9 +315,12 @@ static void pick(int kind, int calls)
 {
     g_ecx = 44; g_esp = STACK; g_eax = 33;
     unsigned serial = queue();
+    /* Catalog plates get a second mouse hit beneath their broad hit. */
+    if (calls && chosen && MEM32(chosen) == 0x011CC370u) ++calls;
     int count = native_picks, notifications = broadcasts;
     cs_touch_barrier(serial);
     consume(serial, kind);
+    if(native_picks != count + calls || broadcasts != notifications + 1) fprintf(stderr,"pick serial=%u kind=%d chosen=%x calls=%d expected=%d notifications=%d expected=%d context=%u thread=%u\n",serial,kind,chosen,native_picks-count,calls,broadcasts-notifications,1,host_context,thread_id);
     assert(native_picks == count + calls && broadcasts == notifications + 1);
     assert(g_ecx == 44 && g_esp == STACK && g_eax == 33);
 }

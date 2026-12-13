@@ -17,10 +17,10 @@ import java.util.Properties;
  *
  *  A failure counts when the renderer did not start (kind "start": driver library missing or refused, wrong
  *  driver identity, instance/device/surface/swapchain or EGL context creation failed, a required feature
- *  missing at run time) before the first presented frame, or when the GPU device was lost (kind "lost":
- *  VK_ERROR_DEVICE_LOST, an EGL context loss or a GL robustness reset) before the first presented frame or
- *  within renderers.failureWindowSeconds (default 30) after it. Anything else is an ordinary crash: the
- *  launcher shows it as "renderer failure: …" in the last game failure line, without the offer.
+ *  missing at run time) before the first presented frame. After a successful present any reported renderer
+ *  failure is kind "runtime", regardless of elapsed play time. Native start/lost records are classified on
+ *  read using since_present_ms, with the launch/journal's first-frame evidence as a fallback. The reason
+ *  retains the backend error code and any frame/phase diagnostics; no automatic renderer switch occurs.
  *
  *  The record is a few lines of text, written in one piece:
  *  <pre>
@@ -35,7 +35,7 @@ import java.util.Properties;
  *  since_present_ms is -1 when the writer saw no presented frame; the reason is one line, the last field. */
 final class RendererFailure {
     static final String HEADER = "port-renderer-failure 1";
-    static final String START = "start", LOST = "lost";
+    static final String START = "start", LOST = "lost", RUNTIME = "runtime";
     static final int DEFAULT_WINDOW_SECONDS = 30;
     /** since(): the game reached its first frame, but neither record says when. */
     static final long UNKNOWN = Long.MIN_VALUE;
@@ -51,7 +51,7 @@ final class RendererFailure {
 
     RendererFailure(long pid, String kind, String renderer, long time, long sincePresent, String reason) {
         this.pid = pid;
-        this.kind = LOST.equals(kind) ? LOST : START;
+        this.kind = sincePresent >= 0 || RUNTIME.equals(kind) ? RUNTIME : LOST.equals(kind) ? LOST : START;
         this.renderer = renderer == null ? "" : renderer;
         this.time = time;
         this.sincePresent = sincePresent < 0 ? -1 : sincePresent;
@@ -73,7 +73,7 @@ final class RendererFailure {
 
     /** The record's text, as the native header writes it. */
     static String text(long pid, String kind, String renderer, long time, long sincePresent, String reason) {
-        return HEADER + "\npid=" + pid + "\nkind=" + (LOST.equals(kind) ? LOST : START) + "\nrenderer=" + line(renderer, 64)
+        return HEADER + "\npid=" + pid + "\nkind=" + (RUNTIME.equals(kind) ? RUNTIME : LOST.equals(kind) ? LOST : START) + "\nrenderer=" + line(renderer, 64)
             + "\ntime_ms=" + time + "\nsince_present_ms=" + (sincePresent < 0 ? -1 : sincePresent)
             + "\nreason=" + line(reason, MAX_REASON) + "\n";
     }
@@ -97,7 +97,7 @@ final class RendererFailure {
             if (at > 0) values.setProperty(lines[i].substring(0, at), lines[i].substring(at + 1).replace("\r", ""));
         }
         String kind = values.getProperty("kind", "");
-        if (!START.equals(kind) && !LOST.equals(kind)) return null;
+        if (!START.equals(kind) && !LOST.equals(kind) && !RUNTIME.equals(kind)) return null;
         return new RendererFailure(State.getLong(values, "pid", 0), kind, values.getProperty("renderer", "").trim(),
             State.getLong(values, "time_ms", 0), State.getLong(values, "since_present_ms", -1), values.getProperty("reason", "").trim());
     }
@@ -131,8 +131,9 @@ final class RendererFailure {
         return reached ? UNKNOWN : -1;
     }
 
-    /** The owner's rules: "start" before the first presented frame; "lost" before it or within the window. */
+    /** Runtime reports always offer recovery; keep the pre-present start/lost rules. */
     boolean inRules(long since, long windowMs) {
+        if (RUNTIME.equals(kind)) return true;
         if (since == UNKNOWN) return false;
         if (LOST.equals(kind)) return since < 0 || since <= windowMs;
         return since < 0;
@@ -152,7 +153,12 @@ final class RendererFailure {
         long pid = State.getLong(launch, "pid", 0);
         if (pid > 0 && failure.pid != pid) return null;
         if (failure.renderer.isEmpty()) failure = failure.withRenderer(launch.getProperty("renderer", ""));
-        failure.inRules = failure.inRules(failure.since(State.getLong(launch, "reachedTime", 0), reached), windowMs);
+        long since = failure.since(State.getLong(launch, "reachedTime", 0), reached);
+        /* Native writers retain start/lost for compatibility. A successful present,
+           including one known only to the journal, decides the runtime class here. */
+        if (!RUNTIME.equals(failure.kind) && (since >= 0 || since == UNKNOWN))
+            failure = new RendererFailure(failure.pid, RUNTIME, failure.renderer, failure.time, since, failure.reason);
+        failure.inRules = failure.inRules(since, windowMs);
         failure.answered = "1".equals(launch.getProperty(ANSWERED));
         return failure;
     }
@@ -171,6 +177,22 @@ final class RendererFailure {
 
     static void answered(Context context, Spec.Distribution d) {
         State.put(context, State.launch(d.id), ANSWERED, "1");
+    }
+
+    /** Numeric errors take precedence over operation names (vkQueueSubmit is not device creation).
+     *  Keep the original reason, including error code and frame/serial, for the report. */
+    boolean outOfMemory() {
+        String raw = reason.toLowerCase(java.util.Locale.ROOT);
+        java.util.regex.Matcher result = java.util.regex.Pattern.compile(
+            "\\bvkresult[ :=]+(-?[0-9]+)\\b").matcher(raw);
+        if (result.find()) return "-1".equals(result.group(1)) || "-2".equals(result.group(1));
+        if (raw.contains("device_lost") || raw.contains("context_lost")) return false;
+        return raw.contains("out_of_host_memory") || raw.contains("out_of_device_memory")
+            || raw.contains("out_of_memory") || raw.contains("out of memory")
+            || raw.matches(".*\\b(?:gl error|glerror)[ :=]+0x0*505\\b.*")
+            || raw.matches(".*\\begl error[ :=]+0x0*3003\\b.*")
+            || raw.contains("allocation fail") || raw.contains("allocation failed")
+            || raw.contains("allocation has no compatible memory type");
     }
 
     /** For the crash line and the diagnostic report: what the game said. */

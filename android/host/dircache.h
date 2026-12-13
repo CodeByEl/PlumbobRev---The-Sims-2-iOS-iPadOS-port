@@ -24,6 +24,8 @@ int dircache_list(const char *dir, void (*each)(void *arg, const char *name, uns
 void dircache_created(const char *path, int is_dir);
 void dircache_removed(const char *path);
 void dircache_changed(const char *path);            /* contents/size/times */
+/* A verified descriptor (or direct-I/O EOF probe) refreshed the metadata. */
+void dircache_refreshed(const char *path, const struct stat *st);
 void dircache_renamed(const char *from, const char *to);
 void dircache_writer(const char *path, int delta);   /* open writable handles: no cached stat meanwhile */
 int dircache_active(void);

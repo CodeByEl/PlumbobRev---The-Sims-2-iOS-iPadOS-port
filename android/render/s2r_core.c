@@ -54,7 +54,7 @@ void s2r_renderer_failed(const char *reason, int device_lost)
 {
     static int reporting;
     if (__atomic_exchange_n(&reporting, 1, __ATOMIC_ACQ_REL)) for (;;) pause();   /* another thread reports and ends the process */
-    S2R_LOG("renderer failure (%s): %s", device_lost ? "GPU device lost" : "did not start", reason);
+    S2R_LOG("renderer failure (%s): %s", s2r_renderer_has_presented() ? "during play" : device_lost ? "GPU device lost" : "did not start", reason);
     void_readcache_flush_all();
     void_registry_flush();
     void_log_flush();
@@ -698,6 +698,10 @@ void s2r_blit(d3d_surface *src, const uint32_t *sr, d3d_surface *dst, const uint
 {
     s2r_target a, b;
     if (!s2r_surface_target(src, &a) || !s2r_surface_target(dst, &b)) return;
+    if (s2r_trace_frame)
+        S2R_LOG("StretchRect src=%p %ux%u level %u rect %u,%u..%u,%u scale %.6f -> dst=%p %ux%u level %u rect %u,%u..%u,%u scale %.6f filter %u",
+            (void *)a.img, src->width, src->height, a.level, sr[0], sr[1], sr[2], sr[3], s2r_scale_of(a.img),
+            (void *)b.img, dst->width, dst->height, b.level, dr[0], dr[1], dr[2], dr[3], s2r_scale_of(b.img), filter);
     if (!s2r_dev->be->blit(s2r_dev, &a, sr, &b, dr, filter == 2)) {
         static int logged;
         if (logged++ < 8) S2R_LOG("StretchRect %ux%u format %u -> %ux%u format %u not supported", src->width, src->height,

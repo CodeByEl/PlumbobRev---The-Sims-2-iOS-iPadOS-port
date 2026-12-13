@@ -174,7 +174,9 @@ def glslang_build_info():
 # every call and the dispatch table bind to the native version while the host
 # can still run the lifted body for differential checks.
 NATIVE_OVERRIDES = (
+    "sub_A08248A3", "sub_A0CC3940", "sub_A0CC2E80", "sub_A0B035E0", "sub_A0B0DD40",  # sims2_userdata.c: startup inputs / original parser error recovery
     "sub_A0C0F2B2",   # explicit pack choices filter merged EP9 catalogue definitions (sims2_pack_catalog.c)
+    "sub_A0614501",   # no startup "pack removed" modals for launcher-disabled packs (sims2_pack_catalog.c)
     "sub_A0265D0D", "sub_A07DDD90",  # lowered height-enabled objects: anchor room light group (sims2_shims.c)
     "sub_A01B8D75", "sub_A01EA190", "sub_A024FB30", "sub_A02E63A0", "sub_A0362A10",
     "sub_A05F982C", "sub_A05FA6E6", "sub_A05FB453", "sub_A06B1356", "sub_A0BC6360",  # TS2 Extender
@@ -228,6 +230,7 @@ NATIVE_OVERRIDES = (
     "sub_A0972F48",   # modal dialogs: temporarily fit fixed layouts (sims2_settings.c)
     "sub_A07B4096",   # lot-card family bitmap: same idle admission as the family bin
     "sub_A05D8ED0", "sub_A05DBD1C",   # cancel thumbnail requests before window-procedure detach
+    "sub_A072A65B",   # thumbnail manager request: log every render and its reason, peek at stored records
     "sub_A07588F7",   # CAS thumbnail queue: one counted item per submitted frame
     "sub_A0648ADF",   # options categories: temporarily fit fixed layouts (sims2_settings.c)
     "sub_A064785E",   # options resize: keep the fit through category reconstruction (sims2_settings.c)
@@ -293,6 +296,7 @@ NATIVE_OVERRIDES = (
 )
 NATIVE_OVERRIDES += ("sub_A0931A81",)  # CAS containers: visible-child input shape for picking and message routing
 if "castaway" in MODULES:
+    NATIVE_OVERRIDES += ("sub_00CFF4DA", "sub_01053B20", "sub_010538A0", "sub_00CB2E80", "sub_0105FA18")  # sims2_userdata.c
     NATIVE_OVERRIDES += ("sub_00E4FFE3", "sub_0050AF70", "sub_0050AC19")  # CS graphics bindings / persistence
     NATIVE_OVERRIDES += ("sub_01070E5C", "sub_01071024", "sub_01070C5C", "sub_01070CC2",
                          "sub_01071217", "sub_010714E7", "sub_01077650")
@@ -302,6 +306,7 @@ if "castaway" in MODULES:
     NATIVE_OVERRIDES += ("sub_006CA0FB",)  # CS action-icon painting respects original cinematic camera programs
     NATIVE_OVERRIDES += ("sub_00DC36F2",)  # CS shares the exact native BC1 encoder (sims2_bc1.c)
     NATIVE_OVERRIDES += ("sub_0092C320", "sub_00708CC1", "sub_00592668")  # CS canvas and inverse mouse transform
+    NATIVE_OVERRIDES += ("sub_005AF7F1",)  # CS product card opens on a hold, not on every catalog tap
     NATIVE_OVERRIDES += ("sub_005DC506", "sub_005D1482")  # CS Buy/Build and neighborhood tool points: screen pixels
     NATIVE_OVERRIDES += ("sub_00932F60", "sub_00932B30", "sub_00933420", "sub_009367D0", "sub_00E26408")  # CS font Begin/End/Draw/atlas/dtor
     NATIVE_OVERRIDES += ("sub_00E25114",)  # opt-in CPU font/cache path tracing

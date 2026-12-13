@@ -564,6 +564,12 @@ final class Failure extends IOException {
         add(details, "Renderer failure kind", record.kind);
         if (record.sincePresent >= 0) add(details, "Since first frame (ms)", record.sincePresent);
         add(details, "Raw reason", record.reason);
+        if (RendererFailure.RUNTIME.equals(record.kind)) {
+            boolean memory = record.outOfMemory();
+            return explain(context, Text.RUNTIME_TITLE, memory ? Text.RUNTIME_MEMORY_SHORT : Text.RUNTIME_DRIVER_SHORT,
+                (memory ? Text.RUNTIME_MEMORY_CAUSE : Text.RUNTIME_DRIVER_CAUSE).get(context, name), details, key,
+                record, memory ? Text.RUNTIME_MEMORY_ADVICE : Text.RUNTIME_DRIVER_ADVICE);
+        }
         if (RendererFailure.LOST.equals(record.kind))
             return explain(context, Text.LOST_TITLE, Text.LOST_SHORT, Text.LOST_CAUSE.get(context, name), details, key,
                 record, Text.RENDERER_ADVICE, Text.LOST_ADVICE, Text.REPORT);
@@ -705,6 +711,16 @@ final class Failure extends IOException {
 
     // Columns follow Texts.LANGUAGES.
     private enum Text {
+        RUNTIME_TITLE("The renderer stopped during play", "Рендерер остановился во время игры"),
+        RUNTIME_MEMORY_SHORT("video memory ran out during play", "во время игры закончилась видеопамять"),
+        RUNTIME_DRIVER_SHORT("graphics driver error during play", "ошибка видеодрайвера во время игры"),
+        RUNTIME_MEMORY_CAUSE("%1$s ran out of video memory during play.", "%1$s: во время игры закончилась видеопамять."),
+        RUNTIME_DRIVER_CAUSE("%1$s stopped during play because of a graphics driver error.",
+            "%1$s остановился во время игры из-за ошибки видеодрайвера."),
+        RUNTIME_MEMORY_ADVICE("Lower the render scale in the port settings, or choose OpenGL ES (GLES).",
+            "Уменьшите масштаб рендеринга в настройках порта или выберите OpenGL ES (GLES)."),
+        RUNTIME_DRIVER_ADVICE("Try OpenGL ES (GLES) or another Vulkan driver. The error code is in the technical details.",
+            "Попробуйте OpenGL ES (GLES) или другой драйвер Vulkan. Код ошибки указан в технических подробностях."),
         LAUNCHER_TITLE("The launcher closed because of an error", "Лаунчер закрылся из-за ошибки",
             "Der Launcher wurde wegen eines Fehlers geschlossen", "Program uruchamiający zamknął się z powodu błędu",
             "Le lanceur s’est fermé à cause d’une erreur", "Il programma di avvio si è chiuso a causa di un errore",
@@ -1524,7 +1540,8 @@ final class Failure extends IOException {
         Text(String... words) { this.words = words; }
 
         String get(Context context, Object... args) {
-            String value = words[Texts.column(context)];
+            int column = Texts.column(context);
+            String value = words[column < words.length ? column : 0];
             return args.length == 0 ? value : String.format(Locale.ROOT, value, args);
         }
     }

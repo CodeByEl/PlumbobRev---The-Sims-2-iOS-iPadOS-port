@@ -158,6 +158,7 @@ struct d3d_texture {
     uint32_t hud_tag;             /* a HUD image the touch layer reacts to (hud.h) */
     float scale;                  /* GL storage per D3D pixel (render scale; 1 elsewhere) */
     int screen_sized;             /* follows the render scale (d3d_scaled_*) */
+    uint32_t uploaded_levels[6]; /* complete CPU uploads queued, one mip bit per face; game thread */
     int has_storage;              /* GL storage was asked for (the game's thread's view of `gl`) */
     uint32_t gl_lod;              /* SetLOD as the render thread applies it */
     GLenum gl_internal;           /* storage format other than fmt->internal (converted or ATC blocks); render thread */

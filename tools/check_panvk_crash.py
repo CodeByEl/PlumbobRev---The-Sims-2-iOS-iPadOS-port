@@ -94,6 +94,10 @@ static int mem_alloc(const VkMemoryRequirements *r, VkMemoryPropertyFlags f, int
 static VkResult vkBindBufferMemory(VkDevice dev, VkBuffer b, VkDeviceMemory m, VkDeviceSize off) {
     (void)dev; (void)b; (void)m; (void)off; return VK_SUCCESS;
 }
+static VkResult check(VkResult r, const char *what) {
+    (void)what; assert(r == VK_SUCCESS); return r;
+}
+#define VK_OK(call) check((call), #call)
 /* PRODUCTION */
 /* Equivalent to the bundled driver's CmdBindIndexBuffer2/cpu_index_range
  * eligibility checks on a v7 kbase device. Do not dereference the deliberately

@@ -630,6 +630,26 @@ static void fail(char *error, size_t cap, const char *what)
     if (error && cap) snprintf(error, cap, "%s", what);
 }
 
+/* The game's vignette blends a sharp scene with the lower-left quarter of
+ * its packed blur target (abb15804dbbda0df.vs / dc748d2ddad1fbee.ps).
+ * Its U endpoint is .4998: linear filtering then reads the neighbouring
+ * quarter past the last texel centre (.498046875 at 256px). At 2424px this
+ * colours the last ~9 columns. Clamp the read to the quarter's texel centres,
+ * rather than changing fullscreen geometry or every render-target sampler.
+ * Match this original shader only; the translator serves both native backends
+ * and both games, including the offline shader library and runtime fallback. */
+static char *fix_vignette_atlas(const char *src, const uint8_t *code, uint32_t size)
+{
+    uint64_t hash = UINT64_C(0xcbf29ce484222325);
+    if (size != 268) return xstrdup(src);
+    for (uint32_t i = 0; i < size; ++i) hash = (hash ^ code[i]) * UINT64_C(0x100000001b3);
+    if (hash != UINT64_C(0xdc748d2ddad1fbee)) return xstrdup(src);
+    return replace_all(src, "ps_t1 = texture2D(ps_s1, ps_t1.xy);",
+        "ps_t1 = texture2D(ps_s1, clamp(ps_t1.xy, "
+        "vec2(0.0, 0.5) + min(vec2(0.25), vec2(0.5) / vec2(textureSize(ps_s1, 0))), "
+        "vec2(0.5, 1.0) - min(vec2(0.25), vec2(0.5) / vec2(textureSize(ps_s1, 0)))));");
+}
+
 int s2r_translate(int pixel, const uint8_t *code, uint32_t size, uint32_t sampler_types, s2r_translation *out,
     char *error, size_t error_cap)
 {
@@ -675,6 +695,11 @@ int s2r_translate(int pixel, const uint8_t *code, uint32_t size, uint32_t sample
     snprintf(name, sizeof name, "uniform ivec4 %s_uniforms_ivec4", st); out->i_total = array_size(pd->output, name);
     snprintf(name, sizeof name, "uniform bool %s_uniforms_bool", st); out->b_total = array_size(pd->output, name);
     char *final = pixel ? pixel_variants(glsl) : vertex_variants(glsl, &out->input_mask);
+    if (pixel) {
+        char *atlas = fix_vignette_atlas(final, code, size);
+        free(final);
+        final = atlas;
+    }
     if (!pixel) {
         char *guarded = guard_relative(final, out->f_total);
         free(final);

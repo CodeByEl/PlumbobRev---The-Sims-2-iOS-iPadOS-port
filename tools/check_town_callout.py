@@ -106,6 +106,11 @@ def source(touch_source, current):
              for name in ('input', 'user32', 'core')}
     i, u, core = (paths[name] for name in ('input', 'user32', 'core'))
     touch = touch_source.read_text(encoding='utf-8')
+    if not current:
+        # Negative control: disable only the passive-callout exception.
+        edge = ' || touch_town_callout(hit, root)'
+        assert touch.count(edge) == 1
+        touch = touch.replace(edge, '')
     prelude = T.PRELUDE.replace('static void drive(void);', 'static uint32_t picked;\nstatic void drive(void);')
     prelude += 'uint64_t void_monotonic_ns(void){return 1000000000ull;}\n'
     prelude = prelude.replace('return a>=0x10000 && (uint64_t)a+n<=0x30000;',
@@ -153,7 +158,7 @@ def run_arm(path, output, current, image, image_base):
 def main():
     OUT.mkdir(parents=True,exist_ok=True)
     pe=pefile.PE(str(B.ROOT/'generated/input/Sims2EP9.exe'),fast_load=True);image=pe.get_memory_mapped_image();image_base=pe.OPTIONAL_HEADER.ImageBase
-    old=run_arm(OUT/'before-v14e/android/host/sims2_touch.c',OUT/'before-repro',False,image,image_base)
+    old=run_arm(B.ROOT/'android/host/sims2_touch.c',OUT/'before-repro',False,image,image_base)
     counts=run_arm(B.ROOT/'android/host/sims2_touch.c',OUT,True,image,image_base)
     original=Uc(UC_ARCH_X86,UC_MODE_32);original.mem_map(image_base,(len(image)+65535)&~65535);original.mem_write(image_base,image)
     original.mem_map(0x10000,0x20000);stop=0x60000000;original.mem_map(stop,4096)
@@ -172,7 +177,7 @@ def main():
         'source_sha256':hashlib.sha256((B.ROOT/'android/host/sims2_touch.c').read_bytes()).hexdigest(),
         'limits':'Actual native C/real PE RTTI-vtables under ARM64; original x86 leaf handlers executed. Picker/OS waits are controlled boundaries; no device or new native activation.'}
     (OUT/'results.json').write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
-    print('PASS actual ARM64 Town callout:',counts,'plus original x86 handlers',len(handlers),'and frozen v14e WORLD2->UI1 reproduction')
+    print('PASS actual ARM64 Town callout:',counts,'plus original x86 handlers',len(handlers),'and exception-disabled WORLD2->UI1 negative control')
 
 
 if __name__=='__main__':main()

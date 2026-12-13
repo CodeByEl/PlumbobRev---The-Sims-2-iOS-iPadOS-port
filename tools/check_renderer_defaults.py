@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from build_game_apk import ROOT, ANDROID_JAR, JAVA_HOME, launcher_root
+from build_game_apk import ROOT, ANDROID_JAR, JAVA_HOME
 
 CHECK = r'''package port.launcher;
 import java.util.*;
@@ -27,6 +27,10 @@ public class RendererDefaultsCheck {
   for (String model : Arrays.asList("Mali-G76 MC4", "Immortalis-G720", ""))
    assert Probe.mali(null,Probe.parse("stock.vendor=13b5\nstock.device="+model)) : model;
   assert !Probe.mali(null,Probe.parse("stock.vendor=1010\nstock.device=PowerVR"));
+  RendererFailure runtime = RendererFailure.parse(RendererFailure.text(42, "start", "vulkan", 123, 60000,
+      "vkQueueSubmit failed (VkResult -2; frame 120)"));
+  assert RendererFailure.RUNTIME.equals(runtime.kind) && runtime.inRules(60000, 30000) && runtime.outOfMemory();
+  assert RendererFailure.START.equals(RendererFailure.parse(RendererFailure.text(42, "start", "vulkan", 123, -1, "QA switch")).kind);
   System.out.println("PASS actual launcher selection: OpenGL ES default and fallback, explicit Vulkan choices preserved");
   System.out.println("PASS PanVK probing uses the ARM Vulkan vendor without a model allowlist");
   System.out.println("PASS Turnip: a Vulkan 1.0 system driver does not decide the app-local driver's check");
@@ -59,7 +63,7 @@ def main():
         assert driver in m['libraries'] and set(m['libraries'])<=packed, (mid, sorted(set(m['libraries'])-packed))
     with tempfile.TemporaryDirectory(prefix='sims2-renderer-default-') as folder:
         out=Path(folder);test=out/'RendererDefaultsCheck.java';test.write_text(CHECK,encoding='utf-8')
-        sources=sorted((launcher_root()/'android/src/port/launcher').glob('*.java'))
+        sources=sorted((ROOT/'android/launcher/android/src/port/launcher').glob('*.java'))
         subprocess.run([str(JAVA_HOME/'bin/javac.exe'),'--release','8','-encoding','UTF-8','-cp',str(ANDROID_JAR),'-d',str(out),*[str(p)for p in sources],str(test)],check=True)
         subprocess.run([str(JAVA_HOME/'bin/java.exe'),'-ea','-cp',str(out)+';'+str(ANDROID_JAR),'port.launcher.RendererDefaultsCheck'],check=True)
 

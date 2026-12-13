@@ -24,6 +24,8 @@ typedef struct { int unused; } s2r_device;
 #define GL_READ_FRAMEBUFFER 2
 #define GL_DRAW_FRAMEBUFFER 3
 #define GL_FRAMEBUFFER_COMPLETE 4
+#define GL_READ_FRAMEBUFFER_BINDING 8
+#define GL_DRAW_FRAMEBUFFER_BINDING 9
 #define GL_SCISSOR_TEST 5
 #define GL_TRUE 1
 #define GL_COLOR_ATTACHMENT0 20
@@ -44,7 +46,8 @@ static struct {
 static int s2r_tilesafe, selected_slot, destination_bound, main_samples;
 static int scissor, color_mask, depth_mask, stencil_mask;
 static unsigned binds, finishes, copies;
-static GLuint draw_fbo, read_fbo;
+static GLuint fixture_draw_fbo, fixture_read_fbo;
+static void glGetIntegerv(GLenum name,GLint *value){assert(name==GL_READ_FRAMEBUFFER_BINDING||name==GL_DRAW_FRAMEBUFFER_BINDING);*value=(GLint)(name==GL_READ_FRAMEBUFFER_BINDING?fixture_read_fbo:fixture_draw_fbo);}
 static GLenum draw_buffers[4];
 static unsigned pixels[4], source_pixel;
 static s2r_target bound_colors[4], bound_depth;
@@ -52,14 +55,15 @@ static GLuint expected_draw;
 static uint32_t expected_src_end, expected_dst_end;
 static GLint expected_dst_begin;
 static GLenum expected_filter = GL_LINEAR;
+int s2r_trace_frame;
 static void own_thread(void) { }
 static int s2r_targets(s2r_device *d, s2r_target *colors, s2r_target *depth) {
     (void)d; memcpy(colors,bound_colors,sizeof bound_colors); *depth=bound_depth; return 4;
 }
 static void glBindFramebuffer(GLenum target, GLuint fb) {
     ++binds;
-    if(target==GL_FRAMEBUFFER || target==GL_DRAW_FRAMEBUFFER)draw_fbo=fb;
-    if(target==GL_FRAMEBUFFER || target==GL_READ_FRAMEBUFFER)read_fbo=fb;
+    if(target==GL_FRAMEBUFFER || target==GL_DRAW_FRAMEBUFFER)fixture_draw_fbo=fb;
+    if(target==GL_FRAMEBUFFER || target==GL_READ_FRAMEBUFFER)fixture_read_fbo=fb;
 }
 static void bind_targets(s2r_device *d) { (void)d; G.cur_fbo=1; glBindFramebuffer(GL_FRAMEBUFFER,1); }
 static GLuint fbo_for(const gl_fbo_key *k, GLenum *status) {
@@ -87,12 +91,12 @@ static void glBlitFramebuffer(GLint x0,GLint y0,GLint x1,GLint y1,GLint dx0,GLin
     unsigned mask,GLenum filter) {
     assert(!x0&&!y0&&dx0==expected_dst_begin&&!dy0);assert(x1==(GLint)expected_src_end&&dx1==(GLint)expected_dst_end);
     assert(y1>0&&dy1>0&&filter==expected_filter);
-    assert(read_fbo==2&&draw_fbo==expected_draw);
+    assert(fixture_read_fbo==2&&fixture_draw_fbo==expected_draw);
     assert(!scissor&&color_mask&&depth_mask&&stencil_mask);
     if(destination_bound&&!main_samples) {
         /* An alias write would be overwritten by the main framebuffer's deferred clear.
          * Main-FBO writes preserve all other MRTs and replace only the chosen attachment. */
-        assert(draw_fbo==1);
+        assert(fixture_draw_fbo==1);
         if(selected_slot<4) {
             assert(mask==GL_COLOR_BUFFER_BIT);
             for(int i=0;i<4;++i)assert(draw_buffers[i]==(i==selected_slot?GL_COLOR_ATTACHMENT0+(GLenum)i:GL_NONE));

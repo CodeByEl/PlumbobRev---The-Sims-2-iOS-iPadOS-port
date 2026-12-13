@@ -40,6 +40,10 @@ def fixture(source, input_source, user_source, temp, cc, env, review=False, gran
         blocks.insert(2, 'static float touch_float(uint32_t);\n'
                          'static int touch_camera_ground_delta(const float *, float, float, float, float, uint64_t, float *);')
         flags += ['-DS2_CS_CAMERA_REVIEW']
+    from check_virtual_query import function
+    blocks.insert(0, function(source, 'static uint32_t touch_guest_pick('))
+    if not review:
+        blocks.insert(0, function(source, 'static unsigned cs_camera_mode('))
     inserted = '\n'.join(blocks)
     # The text owner has its own state-machine fixture. Keep its production
     # scope layout when the optional CS text path is present in these blocks.
@@ -51,6 +55,25 @@ def fixture(source, input_source, user_source, temp, cc, env, review=False, gran
         inserted = settings[scope_start:scope_end + len('} s2_cs_text_scope;')] + '\n' + inserted
     if packet:
         flags += ['-DFIXTURE_PACKET']
+        # The packet probe predates the ordinary hover queued before a click.
+        # Keep checking the protected pair after consuming that hover.
+        packet_fixture = (HERE / 'fixtures/castaway_point_packets.h').read_text()
+        packet_fixture = packet_fixture.replace(
+            '    assert(!queue_read(packet_queue, 0, 0, 0, 0, &skip));',
+            '    assert(queue_read(packet_queue, 0, 0, 0, 0, &skip) && skip.msg == 0x200 && !skip.point_serial);\n'
+            '    assert(take_packet(0x200).lparam == (19u << 16 | 11u));\n'
+            '    assert(!queue_read(packet_queue, 0, 0, 0, 0, &skip));', 1)
+        # A cancelled point can leave its ordinary hover, never its click.
+        packet_fixture = packet_fixture.replace(
+            '    assert(!queue_read(packet_queue, 0, 0, 0, 1, &m));',
+            '    if (queue_read(packet_queue, 0, 0, 0, 1, &m)) {\n'
+            '        assert(m.msg == 0x200 && !m.point_serial && !m.drag_serial);\n'
+            '        assert(m.lparam == (19u << 16 | 11u));\n'
+            '        assert(!queue_read(packet_queue, 0, 0, 0, 1, &m));\n'
+            '    }', 1)
+        packet_fixture = packet_fixture.replace('ns += 250000000; point_barrier();',
+                                                'ns += 1000000000; point_barrier();')
+        test = test.replace('#include "fixtures/castaway_point_packets.h"', packet_fixture)
         fifo = input_source[input_source.index('static pthread_mutex_t input_lock'):]
         fifo = '#define void_input_touch_barrier fifo_touch_barrier\n' + fifo + '\n#undef void_input_touch_barrier\n'
         user = user_source[user_source.index('/* ------------------------------------------------------------- classes */'):
@@ -84,6 +107,10 @@ def fixture(source, input_source, user_source, temp, cc, env, review=False, gran
         fifo += '#undef void_input_touch_barrier\n'
         fifo += input_source[input_source.index('void void_input_pump(void)'):]
         test = test.replace('/* INSERT INPUT FIFO HERE */', fifo)
+    # Catalog-card offer validation is covered by check_catalog_cs_hold.py.
+    # This fixture extracts the picker without the tooltip translation unit.
+    inserted = ('static void s2_cs_card_track(uint32_t b,uint32_t m,uint32_t r,unsigned e)'
+                '{(void)b;(void)m;(void)r;(void)e;}\n' + inserted)
     src = temp / 'fixture.c'
     src.write_text(test.replace('/* INSERT PROPOSED CODE HERE */', inserted), encoding='utf-8')
     exe = temp / ('fixture.exe' if os.name == 'nt' else 'fixture')

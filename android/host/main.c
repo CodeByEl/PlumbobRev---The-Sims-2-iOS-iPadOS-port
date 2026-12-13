@@ -67,8 +67,11 @@ static const char *packs[][2] = {
     {"Sims2EP1.exe", "EP1"}, {"Sims2EP2.exe", "EP2"}, {"Sims2EP3.exe", "EP3"}, {"Sims2SP1.exe", "SP1"},
     {"Sims2SP2.exe", "SP2"}, {"Sims2EP4.exe", "EP4"}, {"Sims2EP5.exe", "EP5"}, {"Sims2SP4.exe", "SP4"},
     {"Sims2SP5.exe", "SP5"}, {"Sims2EP6.exe", "EP6"}, {"Sims2SP6.exe", "SP6"}, {"Sims2EP7.exe", "EP7"},
-    {"Sims2SP7.exe", "SP7"}, {"Sims2EP8.exe", "EP8"}, {"Sims2EP9.exe", "EP9"},
+    {"Sims2SP7.exe", "SP7"}, {"Sims2SP8.exe", "SP8"}, {"Sims2EP8.exe", "EP8"}, {"Sims2EP9.exe", "EP9"},
 };
+/* SP8 (IKEA Home Stuff) is not shipped with the Legacy Collection; it is
+ * registered only when a mod (sims2-ikea-home-stuff.Sims2Pack) installed
+ * SP8/TSData, like hiloyt/the-sims-2-legacy-ikea's 3314070_install.vdf. */
 
 static int pack_present(const char *folder)
 {

@@ -342,7 +342,7 @@ public final class Launch {
         if (renderer == null) renderer = Os.getenv("PORT_RENDERER");
         long presented = presentedAt;
         long since = presented > 0 ? Math.max(0, SystemClock.elapsedRealtime() - presented) : -1;
-        String kind = deviceLost ? RendererFailure.LOST : RendererFailure.START;
+        String kind = since >= 0 ? RendererFailure.RUNTIME : deviceLost ? RendererFailure.LOST : RendererFailure.START;
         android.util.Log.e("Launcher", "renderer failure (" + kind + ", " + renderer + ", " + since + " ms after the first frame): " + reason);
         try {
             RendererFailure.write(RendererFailure.file(dir, d.id), android.os.Process.myPid(), kind, renderer,

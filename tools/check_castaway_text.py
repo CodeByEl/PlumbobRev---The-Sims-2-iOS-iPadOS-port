@@ -19,9 +19,13 @@ STUBS = r'''
 #define VOID_HAS_CASTAWAY 1
 #include "sims2_settings.h"
 static uint32_t current_thread, current_hwnd, context, awake, miss_dispatch, mwidth, mheight, drag, hit, held;
-static _Atomic unsigned marker, nset, refs, frees, bad, block, blocked, unblock;
+static _Atomic unsigned marker, nset, refs, frees, bad, block, blocked, unblock, cs_lot_context;
 static unsigned callback_mode, value_len, arena;
 static uint8_t value[513];
+/* Reward commands are outside this text fixture: reject any accidental route. */
+static uint32_t touch_guest_pick(uint32_t root,int x,int y,unsigned slot,int logical){(void)root;(void)x;(void)y;(void)slot;(void)logical;atomic_store(&bad,84);return 0;}
+static uint32_t s2_reward_thumbnail(uint32_t hit,uint32_t manager){(void)hit;(void)manager;atomic_store(&bad,85);return 0;}
+static void s2_reward_info(uint32_t thumb,uint32_t manager){(void)thumb;(void)manager;atomic_store(&bad,86);}
 static int s2_is_castaway(void){return 1;}
 static uint32_t void_window_main(void){return current_hwnd;}
 static void void_cs_post_input(uint32_t hwnd,uint32_t msg,uint32_t wp,uint32_t lp){(void)hwnd;(void)msg;(void)wp;(void)lp;atomic_store(&bad,83);}
@@ -157,6 +161,7 @@ def compile_fixture():
                           '||(a>=0x01195000u&&(uint64_t)a+n<=0x0137A000u)')
     touch = (ROOT/'android/host/sims2_touch.c').read_text()
     states = touch[touch.index('struct cs_modal_scope {'):touch.index('static _Atomic int cs_modal_active;')]
+    states += touch[touch.index('static struct cs_reward_snapshot {'):touch.index('static struct cs_packet_world cs_packet_world;')]
     states += touch[touch.index('static unsigned cs_packet_serial;'):touch.index('unsigned s2_touch_cs_world_context')]
     constants = touch[touch.index('enum {\n    CS_MANAGER_VT'):touch.index('static uint32_t cs_manager_root(')]
     parts = ''.join(function(touch, sig) for sig in ('static uint32_t cs_manager_root(', 'static int cs_owned_window(',

@@ -5,6 +5,9 @@
 #include <errno.h>
 #include <stdatomic.h>
 #include <time.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include "d3d9_thread.inc"
 #include "d3d9_memdiag.inc"
 
@@ -611,12 +614,48 @@ static void run_texture_upload(void *args)
 void d3d_texture_upload_rect(d3d_texture *t, uint32_t face, uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     const uint8_t *data, uint32_t pitch)
 {
-    if (!t->has_storage || !w || !h) return;
+    if (!t->has_storage || !w || !h || face >= (uint32_t)t->faces || level >= t->levels) return;
     uint32_t depth = t->target == GL_TEXTURE_3D ? (t->depth >> level ? t->depth >> level : 1) : 1;
+    uint32_t lw, lh;
+    level_dims(t->width, t->height, level, &lw, &lh);
+    uint32_t bit = 1u << level;
+    int full = !x && !y && w == lw && h == lh;
+    uint32_t mem = t->sysmem ? t->sysmem[face * t->levels + level] : 0;
+    /* MANAGED/SYSTEMMEM levels start fully dirty. The zeroed full CPU copy
+     * defines the untouched texels too; a first dirty rectangle alone would
+     * leave them undefined on the GPU. Snapshot it in this SAME upload, before
+     * UnlockRect can release storage. Subsequent rectangles retain their size.
+     * Full first uploads still reach the native DXT replacement-cache lookup. */
+    if (!(t->uploaded_levels[face] & bit) && mem) {
+#ifdef __ANDROID__
+        if (t->format == 28 || !full) {
+            char trace[PROP_VALUE_MAX];
+            __system_property_get("debug.s2.trace", trace);
+            if (trace[0])
+                void_log("[upload-init] %s fmt=%u size=%ux%u face=%u level=%u rect=%u,%u,%u,%u pool=%u",
+                    full ? "full-first" : "partial-first", t->format, lw, lh, face, level, x, y, w, h, t->pool);
+        }
+#endif
+        if (!full) {
+            uint32_t full_pitch = d3d_format_pitch(t->fmt, lw);
+            uint32_t row = d3d_format_pitch(t->fmt, w), rows = d3d_format_rows(t->fmt, h) * depth;
+            uint32_t offset = t->fmt->block_bytes ? (y / 4) * full_pitch + (x / 4) * t->fmt->block_bytes
+                                                 : y * full_pitch + x * (t->fmt->bits / 8);
+            /* Usually data already aliases this shadow (UnlockRect). Also
+             * handle callers supplying separate rows without losing the write. */
+            uint8_t *shadow = (uint8_t *)GPTR(mem);
+            if (data != shadow + offset || pitch != full_pitch)
+                for (uint32_t r = 0; r < rows; ++r)
+                    memmove(shadow + offset + (size_t)r * full_pitch, data + (size_t)r * pitch, row);
+            data = shadow; pitch = full_pitch;
+            x = y = 0; w = lw; h = lh; full = 1;
+        }
+    }
     uint32_t row = d3d_format_pitch(t->fmt, w), rows = d3d_format_rows(t->fmt, h) * depth;
     texture_upload_args *a = (texture_upload_args *)d3d_rt_begin(run_texture_upload, (uint32_t)sizeof *a + row * rows);
     a->t = t; a->face = face; a->level = level; a->x = x; a->y = y; a->w = w; a->h = h; a->pitch = row;
     for (uint32_t r = 0; r < rows; ++r) memcpy((uint8_t *)(a + 1) + (size_t)r * row, data + (size_t)r * pitch, row);
+    if (full) t->uploaded_levels[face] |= bit;
     d3d_rt_commit();
 }
 

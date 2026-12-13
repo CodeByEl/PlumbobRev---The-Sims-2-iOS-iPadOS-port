@@ -33,6 +33,7 @@ def main():
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <setjmp.h>
 #define LOGVK(...) ((void)0)
 /* TYPES */
 static struct {
@@ -44,7 +45,22 @@ static unsigned allocated, freed, mapped, selected;
 static uint32_t waited;
 static VkResult alloc_result, map_result;
 static uint8_t bytes[128];
-static void check(VkResult r, const char *what) { (void)r; (void)what; }
+/* Allocation failures now terminate the production renderer. Catch that boundary
+ * explicitly; returning from it would exercise unreachable cleanup branches. */
+static jmp_buf failure;
+static unsigned failures;
+static VkResult check(VkResult r, const char *what) {
+    (void)what;
+    if (r != VK_SUCCESS) { ++failures; longjmp(failure, 1); }
+    return r;
+}
+#define VK_OK(call) check((call), #call)
+static void unusable(const char *what) { (void)what; ++failures; longjmp(failure, 1); }
+#define EXPECT_FAILURE(call) do { \
+    unsigned before = failures; \
+    if (!setjmp(failure)) { (void)(call); assert(!"expected fatal renderer failure"); } \
+    assert(failures == before + 1); \
+} while (0)
 static VkResult vkAllocateMemory(VkDevice d, const VkMemoryAllocateInfo *a,
         const VkAllocationCallbacks *c, VkDeviceMemory *out) {
     (void)d; (void)c; ++allocated; selected = a->memoryTypeIndex;
@@ -80,24 +96,24 @@ static void reset(void) {
     V.memprops.memoryTypes[3].propertyFlags = H|C|D;
 }
 static void allocation_tests(void) {
-    VkMemoryRequirements req = {16, 16, 15}; vk_mem a, b;
+    VkMemoryRequirements req = {16, 16, 15}; static vk_mem a, b;
     reset(); assert(mem_alloc(&req, H|C|D, 1, &a)); assert(selected == 3 && a.map);
     assert(mem_alloc(&req, H|C|D, 1, &b));
     assert(allocated == 1 && mapped == 1 && b.map == a.map + 16);
     req.memoryTypeBits = 7; /* no combined D|H|C type: drop only D */
     reset(); assert(mem_alloc(&req, H|C|D, 1, &a)); assert(selected == 2 && a.map);
     req.memoryTypeBits = 3; /* D-only and noncoherent H: fail, no weak fallback */
-    reset(); assert(!mem_alloc(&req, H|C|D, 1, &a)); assert(!allocated && !a.map);
+    reset(); EXPECT_FAILURE(mem_alloc(&req, H|C|D, 1, &a)); assert(!allocated && !a.map);
     req.memoryTypeBits = 15;
     reset(); alloc_result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    assert(!mem_alloc(&req, H|C|D, 1, &a));
+    EXPECT_FAILURE(mem_alloc(&req, H|C|D, 1, &a));
     assert(allocated == 1 && selected == 3 && !mapped && !V.block_count && !V.gpu_bytes);
     reset(); alloc_result = VK_ERROR_OUT_OF_HOST_MEMORY;
-    assert(!mem_alloc(&req, H|C, 1, &a)); assert(allocated == 1 && !mapped);
+    EXPECT_FAILURE(mem_alloc(&req, H|C, 1, &a)); assert(allocated == 1 && !mapped);
     /* A full pool allocates the same type; it cannot spill to a weaker heap. */
     reset(); assert(mem_alloc(&req, H|C, 1, &a)); V.blocks[0].free_count = 0;
     alloc_result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    assert(!mem_alloc(&req, H|C, 1, &b)); assert(selected == 2 && allocated == 2);
+    EXPECT_FAILURE(mem_alloc(&req, H|C, 1, &b)); assert(selected == 2 && allocated == 2);
     alloc_result = VK_SUCCESS; assert(mem_alloc(&req, H|C, 1, &b));
     assert(selected == 2 && b.map && V.block_count == 2);
     /* Dedicated (>8 MiB) uses identical property constraints. */
@@ -108,12 +124,13 @@ static void allocation_tests(void) {
     reset();
 }
 static void mapping_tests(void) {
-    VkMemoryRequirements req = {16, 16, 15}; vk_mem a;
+    VkMemoryRequirements req = {16, 16, 15}; static vk_mem a;
     for (int dedicated=0; dedicated<2; ++dedicated) {
         reset(); if (dedicated) req.size = (9u << 20);
         map_result = VK_ERROR_MEMORY_MAP_FAILED;
-        assert(!mem_alloc(&req, H|C|D, 1, &a));
-        assert(freed == 1 && mapped == 1 && !V.block_count && !V.gpu_bytes && !a.map);
+        EXPECT_FAILURE(mem_alloc(&req, H|C|D, 1, &a));
+        assert(freed == 0 && mapped == 1 && !V.block_count && !V.gpu_bytes && !a.map);
+        /* Process exit releases the allocation; no failed block was published. */
         map_result = VK_SUCCESS;
         assert(mem_alloc(&req, H|C|D, 1, &a));
         assert(a.map && allocated == 2 && V.block_count == 1);
@@ -137,7 +154,7 @@ int main(int argc, char **argv) {
     allocation_tests();
     if (argc < 2 || strcmp(argv[1], "rename")) mapping_tests();
     if (argc < 2 || strcmp(argv[1], "mapping")) rename_tests();
-    puts("PASS: required host/coherent flags, pools, dedicated/OOM, map failure cleanup, rename failure waits");
+    puts("PASS: required host/coherent flags, pools, dedicated/OOM, fatal OOM/map failures, rename failure waits");
     return 0;
 }
 '''.replace('/* TYPES */', '\n'.join(types)).replace('/* PRODUCTION */', bodies)

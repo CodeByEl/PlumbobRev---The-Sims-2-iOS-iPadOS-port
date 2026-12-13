@@ -16,11 +16,12 @@ def main():
     assert 'if (option && option[0]==\'0\' && !option[1]) return 0;' in aspect
     assert 'if (option && option[0]==\'1\' && !option[1]) return 1;' in aspect
     assert 'return cs;' in aspect
-    assert 'if (aspect_off==0xF8 && cas && cas_horplus_enabled(1)) cs_cas_shift(slot);' in aspect
-    assert 'float aim=-0.16f;' in aspect and 'if (delta>0.8f) delta=0.8f;' in aspect
+    assert 'if (cas && !cas_horplus_enabled(aspect_off==0xF8)) { lifted(); return; }' in aspect
+    assert 'if (apply && aspect_off==0xF8 && cas) cs_cas_shift(viewer,slot,aspect_off,k);' in aspect
+    assert 'float delta=onscreen ? k-1.f : 0.f;' in aspect and 'if (!onscreen) return;' in aspect
     assert 'MEM32(slot+0x74+4*i)=f_to_bits(x+delta*w);' in aspect
     assert 'if (editor && cas_reports++<4)' in aspect
-    assert 'if (notes++<8) void_log("[cas-shift] cs fraction=%.3f delta=%.3f",fraction,delta);' in aspect
+    assert 'if (notes++<12) void_log("[cas-shift] cs view=%ux%u screen=%dx%d k=%.3f delta=%.3f",' in aspect
     assert 'getStringExtra("qa_cas_layout")' in activity and 'setenv("PORT_OPTION_CAS_LAYOUT",qaCasLayout,true)' in activity
     assert 'getStringExtra("qa_cas_horplus")' in activity and 'setenv("PORT_OPTION_CAS_HORPLUS",qaCasHorplus,true)' in activity
     source = (ROOT / 'android/host/sims2_touch.c').read_text()
@@ -55,6 +56,11 @@ static unsigned s2_touch_context(void){return context;}
 static uint32_t s2_touch_owner_manager(void){return win_manager;}
 static int s2_touch_text_editable(uint32_t w){(void)w;return 0;}
 static int touch_layout_matches(unsigned c,uint64_t size,unsigned e){return c==context&&size==0x40000000300ull&&e==epoch;}
+
+uint32_t s2_reward_thumbnail(uint32_t w,uint32_t m){(void)w;(void)m;return 0;}
+int s2_reward_info(uint32_t t,uint32_t m){(void)t;(void)m;return 0;}
+void s2_reward_track(uint32_t t){(void)t;}
+
 static int s2_catalog_info(uint32_t p){(void)p;bad=9;return 0;}
 static void s2_catalog_track(uint32_t p){(void)p;bad=9;}
 static int touch_swipe_group(uint32_t w,int *i){(void)w;(void)i;return 0;}

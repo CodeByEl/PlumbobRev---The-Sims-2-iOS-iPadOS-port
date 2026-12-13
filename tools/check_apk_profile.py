@@ -102,11 +102,14 @@ def check_package(base):
             shutil.copyfile(args[-2], args[-1])
         elif tool == 'apksigner.bat':
             shutil.copyfile(args[-1], args[args.index('--out') + 1])
+        elif tool == 'llvm-objcopy.exe':
+            assert args[1] == '--strip-all'
+            shutil.copyfile(args[-2], args[-1])
         elif tool == 'clang.exe':
             Path(args[-1]).write_bytes(b'unpacker')
 
     def compress(library, bcj="arm64", low_memory=False):
-        assert bcj == ('armthumb' if library == arm32 else 'arm64')
+        assert bcj == ('armthumb' if library.read_bytes()[4] == 1 else 'arm64')
         data = library.read_bytes()
         packed = base / 'fixture.xz'
         packed.write_bytes(lzma.compress(data))

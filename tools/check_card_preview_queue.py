@@ -18,11 +18,12 @@ static uint32_t *word(uint32_t a) {
  assert(a<sizeof mem);return &mem[a/4];
 }
 #define MEM32(a) (*word(a))
+#define MEM8(a) (*(uint8_t *)word(a))
 static uint32_t g_eax,g_ebx,g_ecx,g_edx,g_esi,g_edi,g_ebp,g_esp;
 typedef struct {uint32_t eax,ebx,ecx,edx,esi,edi,ebp,esp;} void_regs;
 static void void_regs_save(void_regs *r) {*r=(void_regs){g_eax,g_ebx,g_ecx,g_edx,g_esi,g_edi,g_ebp,g_esp};}
 static void void_regs_load(const void_regs *r) {g_eax=r->eax;g_ebx=r->ebx;g_ecx=r->ecx;g_edx=r->edx;g_esi=r->esi;g_edi=r->edi;g_ebp=r->ebp;g_esp=r->esp;}
-static int main_thread=1,visible=1,mrefs,trefs,irefs,draws,clears,sets,synchronous;
+static int main_thread=1,visible=1,mrefs,trefs,irefs,draws,clears,sets,synchronous,slot_sets;
 static uint32_t original_slot,last_key,published,window_image,next_key;
 static uint64_t now_ns=1000000000ull,raw_idle_ns=UINT64_MAX,work_ns;
 static int void_is_main_guest_thread(void) {return main_thread;}
@@ -39,6 +40,8 @@ static uint32_t void_call_guest_this(uint32_t va,uint32_t self,int n,const uint3
  switch(va) {
  case 0xA0146A55u:assert(n==0);++mrefs;break;
  case 0xA060BAF7u:assert(n==0&&mrefs);--mrefs;break;
+ case 0xA05BDFC7u:assert(n==0&&mrefs);--mrefs;break;
+ case 0xA05D8015u:assert(n==1);++slot_sets;last_key=*args;break;
  case 0x101:assert(self==0x3000&&n==0);++trefs;break;
  case 0x102:assert(self==0x3000&&n==0&&trefs);--trefs;break;
  case 0x103:assert(self==0x3000&&n==1);if(window_image)--irefs;window_image=*args;if(*args){++sets;published=*args;++irefs;}else ++clears;break;
@@ -57,6 +60,7 @@ static void (*void_resolve(uint32_t va))(void) {assert(va==0xA07269D9u);return s
 void sub_A07444D5(void) {}
 void sub_A05D8ED0_lifted(void) {}
 void sub_A05DBD1C_lifted(void) {}
+void sub_A072A65B_lifted(void) {}
 void sub_A07588F7_lifted(void) {}
 static void request(uint32_t key);
 void sub_A07B4096_lifted(void) {request(next_key);}
@@ -99,7 +103,22 @@ int main(void) {
  assert(draws==3&&last_key==51&&!mrefs&&!trefs&&irefs==1);
  main_thread=0;request(47);assert(synchronous==1&&!mrefs&&!trefs);main_thread=1;
  MEM32(0x3000)=0x4000;request(48);assert(synchronous==2&&!mrefs&&!trefs);
- puts("PASS card preview: exact five-argument callback, interface references, fresh output stack, original SetImage/release, cancellation, hidden card, input/frame admission, reentry and fallback");
+ /* List slots: a shorter page hides slot 1 and keeps its family id. */
+ MEM32(0x3000)=0xA0E54460u;work_ns=0;raw_idle_ns=UINT64_MAX;g_esp=0x9000;
+ for(uint32_t slot=0x7000;slot<=0x7100;slot+=0x100){
+  MEM32(slot)=0xA0DDB040u;MEM32(slot+12)=slot+0x400;MEM32(slot+20)=0x3000;MEM32(slot+0x400+0xE8)=1;
+ }
+#define NEXT() do{s2_preview_frame_submitted();now_ns+=3000000000ull;s2_preview_tick();}while(0)
+#define QUEUE(slot,id) do{MEM32((slot)+4)=(id);assert(queue_preview((slot),FAMILY_THUMBNAIL,0)==1);}while(0)
+ QUEUE(0x7000,60);assert(mrefs==1);MEM32(0x74E8)=0;NEXT();NEXT();assert(!slot_sets&&mrefs==1);
+ QUEUE(0x7100,61);NEXT();assert(slot_sets==1&&last_key==61&&mrefs==1); /* a held job does not block the others */
+ NEXT();assert(slot_sets==1);
+ MEM32(0x74E8)=1;NEXT();assert(slot_sets==2&&last_key==60&&!mrefs); /* shown again without a refill */
+ QUEUE(0x7000,62);MEM32(0x74E8)=0;NEXT();QUEUE(0x7000,63);MEM32(0x74E8)=1;NEXT();NEXT();
+ assert(slot_sets==3&&last_key==63&&!mrefs); /* reused for another family */
+ QUEUE(0x7000,64);MEM32(0x74E8)=0;NEXT();g_ecx=0x7000-8;sub_A05D8ED0();
+ assert(slot_sets==3&&!mrefs&&!s2_preview_pending()); /* destroyed while hidden */
+ puts("PASS card preview: exact five-argument callback, interface references, fresh output stack, original SetImage/release, cancellation, hidden card, input/frame admission, reentry and fallback; hidden list slots are not shown again");
 }
 '''
 scheduler = (root / 'android/host/sims2_previews.c').read_text(encoding='utf-8').split('#include "host.h"', 1)[1]

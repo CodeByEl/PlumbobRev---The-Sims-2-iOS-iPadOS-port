@@ -142,6 +142,11 @@ void s2_touch_text_pump(uint32_t manager){(void)manager;}
 void s2_touch_text_owner(unsigned kind,unsigned serial,uint32_t manager){(void)kind;(void)serial;(void)manager;}
 int s2_touch_text_editable(uint32_t window){(void)window;return 0;}
 void s2_extender_camera_sensitivity(float *yaw,float *pitch){(void)yaw;(void)pitch;}
+
+uint32_t s2_reward_thumbnail(uint32_t w,uint32_t m){(void)w;(void)m;return 0;}
+int s2_reward_info(uint32_t t,uint32_t m){(void)t;(void)m;return 0;}
+void s2_reward_track(uint32_t t){(void)t;}
+
 int s2_catalog_info(uint32_t proc){(void)proc;return 0;}
 void s2_catalog_track(uint32_t proc){(void)proc;}
 uint32_t s2_catalog_clear_request(void){return 1;}
@@ -164,6 +169,8 @@ static void s2_fit_scene_attached(void){}
 static void sub_A05BE0F2_lifted(void) { g_eax=1;g_esp+=12; }
 static void sub_A076C5EB_lifted(void) { g_eax=1;g_esp+=8; }
 static void sub_A076CABE_lifted(void) { g_eax=1;g_esp+=4; }
+/* Projection framing is outside this touch/queue fixture. */
+static void s2_camera_hud_reset(uint32_t camera) { (void)camera; }
 static void sub_A03582A0_lifted(void) { g_eax=g_ecx;g_esp+=4; }
 static void sub_A035A1B0_lifted(void) { g_eax=g_ecx;g_esp+=4; }
 static void sub_A035AB10_lifted(void) { g_eax=g_ecx;g_esp+=4; }

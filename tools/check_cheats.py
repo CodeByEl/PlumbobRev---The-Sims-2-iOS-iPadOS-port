@@ -39,6 +39,7 @@ static uint32_t void_call_guest(uint32_t f,int n,const uint32_t *args,int pops){
 }
 static uint32_t void_galloc(uint32_t n);
 static void void_gfree(uint32_t p);
+static const char *void_data_dir(void){return "fixture-profile";}
 static void void_log(const char *f,...){(void)f;}
 static uint16_t void_cp1252_to_u16(uint8_t c){return c;}
 static size_t void_utf8_encode(uint32_t c,char *p){if(c<128){p[0]=(char)c;return 1;}if(c<2048){p[0]=(char)(0xc0|(c>>6));p[1]=(char)(0x80|(c&63));return 2;}if(c<65536){p[0]=(char)(0xe0|(c>>12));p[1]=(char)(0x80|((c>>6)&63));p[2]=(char)(0x80|(c&63));return 3;}p[0]=(char)(0xf0|(c>>18));p[1]=(char)(0x80|((c>>12)&63));p[2]=(char)(0x80|((c>>6)&63));p[3]=(char)(0x80|(c&63));return 4;}

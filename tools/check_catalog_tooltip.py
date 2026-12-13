@@ -35,6 +35,23 @@ static unsigned char memory[0x40000];
 #define MEM8(a) memory[(a)]
 static uint32_t g_ecx,g_eax,g_esp,context,owner=0x10000,calls,nested,preps,prepare_behavior,epoch;
 static int width=1170,height=540,rewards;
+
+#define _Thread_local
+typedef void (*void_fn)(void);
+typedef struct {uint32_t eax,ecx,esp;} void_regs;
+static void_fn void_dispatch_find(uint32_t a){(void)a;return NULL;}
+static void void_dispatch_add(uint32_t a,void_fn f){(void)a;(void)f;}
+static void void_regs_save(void_regs *r){r->eax=g_eax;r->ecx=g_ecx;r->esp=g_esp;}
+static void void_regs_load(const void_regs *r){g_eax=r->eax;g_ecx=r->ecx;g_esp=r->esp;}
+static int s2_is_castaway(void){return 0;}
+static uint32_t s2_touch_modal_window(void){return 0;}
+static char *getenv(const char *s){(void)s;return NULL;}
+int s2_catalog_info(uint32_t);
+uint32_t s2_reward_thumbnail(uint32_t,uint32_t);
+int s2_reward_info(uint32_t,uint32_t);
+void s2_reward_track(uint32_t);
+
+static void void_log(const char *s,...){(void)s;}
 static uint32_t s2_touch_context(void){return context;}
 static int s2_touch_rewards(void){return rewards;}
 static uint32_t s2_touch_owner_manager(void){return owner;}
@@ -57,7 +74,7 @@ static uint32_t void_call_guest_this(uint32_t va,uint32_t self,int n,const uint3
   if(prepare_behavior!=2){MEM32(0x1418C)=0x15090;MEM32(0x153A4)=prepare_behavior==3?0:0x1C000;}
   if(prepare_behavior==4)context|=1;
   if(prepare_behavior==5)owner=0;
-  if(prepare_behavior==6)MEM32(0x1A010)=1;
+  if(prepare_behavior==6)MEM32(0x1103C)=1;
   if(prepare_behavior==7)MEM32(0x11014)=0x1C004;
   if(prepare_behavior==8)++epoch;
   if(prepare_behavior==9)++width;
@@ -107,7 +124,18 @@ __declspec(dllexport) uint32_t check_all(void){
   setup();context=mode;sub_A07495DA();if(calls!=1)return 5;
   if(s2_catalog_info(0x11000))return 6;
  }
+ /* A hold inspects a live cell without selecting it or starting placement.
+  * Empty/stale selection trees are unrelated to the requested product. */
+ for(unsigned mode=256;mode<=512;mode+=256)for(unsigned state=0;state<4;state++)for(unsigned absent=0;absent<2;absent++){
+  setup();context=mode;MEM8(0x11032)=0;
+  if(state==1)MEM32(0x140A4)=0;
+  if(state==2)MEM32(0x19000)=0x19000;
+  if(state==3)MEM32(0x1A010)=1;
+  if(absent){MEM32(0x1418C)=0;prepare_behavior=1;}
+  if(!s2_catalog_info(0x11000)||calls!=1||preps!=absent||MEM8(0x11032)||g_esp!=0x2F000)return 92;
+ }
  for(unsigned bad=0;bad<31;bad++){
+  if(bad==1||bad==24||bad==25||bad==26)continue;
   setup();context=256;
   if(bad==0)owner=0;
   if(bad==1)MEM8(0x11032)=0;
@@ -173,7 +201,7 @@ __declspec(dllexport) uint32_t check_all(void){
         finally:
             ctypes.windll.kernel32.FreeLibrary.argtypes = [ctypes.c_void_p]
             ctypes.windll.kernel32.FreeLibrary(loaded._handle)
-    return 'Actual C automatic-show gate/explicit hold/ABI,31 guards, absent/stale-product original-info preparation,10 prepare failures/reentries and bounded nested hold PASS'
+    return 'Actual C automatic-show gate/explicit hold/ABI,27 guards,16 unselected first-hold states, absent/stale-product original-info preparation,10 prepare failures/reentries and bounded nested hold PASS'
 
 
 def check_original():

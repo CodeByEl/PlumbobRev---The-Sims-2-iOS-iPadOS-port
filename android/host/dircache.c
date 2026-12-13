@@ -274,6 +274,19 @@ int dircache_stat(const char *path, struct stat *st)
     return r;
 }
 
+void dircache_refreshed(const char *path, const struct stat *st)
+{
+    char work[4096];
+    snprintf(work, sizeof work, "%s", path);
+    char *leaf = split(work);
+    if (!leaf || !*leaf) return;
+    pthread_mutex_lock(&dc_lock);
+    dc_dir *d = find_dir(work, exact_hash(work));
+    dc_entry *e = d ? find_entry(d, leaf) : NULL;
+    if (e && !e->writers && !strcmp(e->name, leaf)) { e->st = *st; e->stat_valid = 1; }
+    pthread_mutex_unlock(&dc_lock);
+}
+
 int dircache_list(const char *dir, void (*each)(void *arg, const char *name, unsigned char type), void *arg,
     int cached_only)
 {

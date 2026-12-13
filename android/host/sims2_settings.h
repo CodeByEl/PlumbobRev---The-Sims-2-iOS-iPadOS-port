@@ -12,6 +12,12 @@ int s2_render_aa(void);
 int s2_render_msaa(void);
 int s2_render_upscaler(void);
 int s2_ui_drawing(void);
+/* Physical main-scene background clear; caller must target the backbuffer. */
+int s2_ui_scene_clear_rect(uint32_t rect[4]);
+uint32_t s2_ui_scene_startup_window(void);
+int s2_ui_scene_hold_allowed(void);
+int s2_ui_live_mode(void); /* validated committed Live mode, both games */
+void s2_camera_hud_reset(uint32_t camera); /* Live constructor starts a new lifetime */
 void s2_physical_size(int *w, int *h);
 void s2_game_resolution(int *w, int *h);
 double s2_ui_factor(void);
@@ -45,6 +51,7 @@ int s2_touch_fling(int x, int y, int amount, unsigned context, uint64_t size, un
 int s2_touch_catalog_info(int x, int y, unsigned context, uint64_t size, unsigned epoch);
 int s2_touch_tool_menu(int action, unsigned context, uint64_t size, unsigned epoch);
 int s2_catalog_info(uint32_t proc);
+int s2_cs_catalog_mode(void);
 void s2_catalog_track(uint32_t thumbnail);
 uint32_t s2_catalog_clear_request(void);
 int s2_catalog_clear_owner(uint32_t serial);

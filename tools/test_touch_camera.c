@@ -19,6 +19,11 @@ void s2_touch_cancel_text(void) {}
 void s2_cheats_owner(unsigned value,unsigned manager){(void)value;(void)manager;}
 void sub_A0B4C1B0_lifted(void){}
 int s2_touch_text_editable(uint32_t window) { (void)window;return 0; }
+
+uint32_t s2_reward_thumbnail(uint32_t w,uint32_t m){(void)w;(void)m;return 0;}
+int s2_reward_info(uint32_t t,uint32_t m){(void)t;(void)m;return 0;}
+void s2_reward_track(uint32_t t){(void)t;}
+
 int s2_catalog_info(uint32_t proc) { (void)proc;return 0; }
 void s2_catalog_track(uint32_t proc){(void)proc;}
 uint32_t s2_catalog_clear_request(void){return 1;}

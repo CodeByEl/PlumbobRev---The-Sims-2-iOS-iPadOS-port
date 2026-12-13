@@ -258,13 +258,16 @@ void s2_cas_layout(uint32_t editor, int cs)
         .width=(int)MEM32(root+0x2C), .height=(int)MEM32(root+0x30)};
     s->manager=manager;
     if (!cas_window(&p,resource,editor) || MEM32(resource+0x10)!=1 ||
-        p.width<900 || p.width>8192 || p.height<600 || p.height>8192) return;
+        p.width<1 || p.width>8192 || p.height<1 || p.height>8192) return;
     if (s->editor!=editor || s->resource!=resource || s->root!=root) {
         int dw=(int)MEM32(resource+p.rect+8)-(int)MEM32(resource+p.rect);
         int dh=(int)MEM32(resource+p.rect+12)-(int)MEM32(resource+p.rect+4);
         if (!((dw==800 && dh==600) || (dw==1024 && dh==768))) return;
         *s=(cas_state){.editor=editor,.resource=resource,.root=root,.manager=manager,.design_w=dw,.design_h=dh};
     }
+    /* Native CAF gestures need the editor identity at 4:3 as well. Only the
+     * optional pane layout below requires the extra widescreen space. */
+    if (p.width<900 || p.height<600) return;
     /* The editor identity above is always captured (CS framing needs it);
      * the 0.5-dev pane moves are a QA opt-in, default = original placement. */
     const char *qa_layout=getenv("PORT_OPTION_CAS_LAYOUT");

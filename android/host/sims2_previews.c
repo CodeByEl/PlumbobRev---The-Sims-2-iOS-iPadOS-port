@@ -40,6 +40,7 @@ enum { FAMILY_THUMBNAIL, LOT_THUMBNAIL };
 typedef struct {
     uint32_t owner, key, bitmap, posted_frame;
     unsigned kind;
+    int ready;   /* stored in its package: a load, not a scene render */
 } preview_job;
 
 static preview_job *jobs;
@@ -142,6 +143,136 @@ static uint32_t preview_key_offset(unsigned kind)
     return kind == FAMILY_THUMBNAIL ? 4 : 36;
 }
 
+/* Which entry each slot's bitmap belongs to. The lists reuse their rows, so
+ * a slot asked to show another entry must not keep the previous picture while
+ * the new one waits in the queue. */
+static struct { uint32_t owner, bitmap, key; } *shown;
+static unsigned shown_count, shown_cap;
+
+static void shown_forget(uint32_t owner)
+{
+    for (unsigned i = 0; i < shown_count; ++i)
+        if (shown[i].owner == owner) { shown[i] = shown[--shown_count]; return; }
+}
+
+static void shown_set(uint32_t owner, uint32_t bitmap, uint32_t key)
+{
+    shown_forget(owner);
+    if (shown_count == shown_cap) {
+        unsigned next = shown_cap ? shown_cap * 2 : 64;
+        void *grown = realloc(shown, next * sizeof shown[0]);
+        if (!grown) return;
+        shown = grown; shown_cap = next;
+    }
+    shown[shown_count].owner = owner; shown[shown_count].bitmap = bitmap;
+    shown[shown_count++].key = key;
+}
+
+static int shown_matches(uint32_t owner, uint32_t bitmap, uint32_t key)
+{
+    for (unsigned i = 0; i < shown_count; ++i)
+        if (shown[i].owner == owner) return shown[i].bitmap == bitmap && shown[i].key == key;
+    return 0;
+}
+
+/* A072A65B is the thumbnail manager's single request: it looks the key
+ * {type, group, instance, instance2} up in the open packages and, when there
+ * is no usable record, renders the picture and writes it to the one package
+ * that accepts the key. Probe the lookup, so that every render is logged
+ * together with the reason why it was needed and whether it was stored. */
+static int thumb_peek, thumb_found;
+
+static int thumb_lookup(uint32_t key, int *segments)
+{
+    int found = 0;
+    if (segments) *segments = -1;
+    if (!void_vm_readable(key, 16) || g_esp < 64 || !void_vm_writable(g_esp - 64, 64)) return 0;
+    void_regs saved;
+    void_regs_save(&saved);
+    uint32_t words[4]; for (unsigned i = 0; i < 4; ++i) words[i] = MEM32(key + 4 * i);
+    uint32_t frame = g_esp - 48, args[4];
+    g_esp = frame;
+    uint32_t system = void_call_guest_this(0xA0B390C0u, 0, 0, NULL);
+    uint32_t packages = system && void_vm_readable(system, 4) ?
+        void_call_guest_this(MEM32(MEM32(system) + 12), system, 0, NULL) : 0;
+    for (unsigned pass = 0; packages && pass < (words[3] ? 2u : 1u) && !found; ++pass) {
+        for (unsigned i = 0; i < 3; ++i) MEM32(frame + 4 * i) = words[i];
+        MEM32(frame + 12) = pass ? words[3] : 0;
+        MEM32(frame + 16) = 0;
+        args[0] = frame; args[1] = frame + 16;
+        found = (void_call_guest_this(MEM32(MEM32(packages) + 136), packages, 2, args) & 0xFF) != 0;
+        uint32_t segment = MEM32(frame + 16);
+        if (segment) void_call_guest_this(MEM32(MEM32(segment) + 8), segment, 0, NULL);
+        else found = 0;
+    }
+    if (segments && system) {
+        /* The store step needs exactly one writable package for the key. */
+        for (unsigned i = 0; i < 4; ++i) MEM32(frame + 4 * i) = words[i];
+        MEM32(frame + 16) = 0;
+        args[0] = frame; args[1] = 0x3B2246FBu; args[2] = frame + 16;
+        uint32_t ok = void_call_guest_this(MEM32(MEM32(system) + 136), system, 3, args) & 0xFF;
+        uint32_t list = MEM32(frame + 16);
+        *segments = ok && list ? (int)void_call_guest_this(MEM32(MEM32(list) + 24), list, 0, NULL) : 0;
+        if (list) void_call_guest_this(MEM32(MEM32(list) + 8), list, 0, NULL);
+    }
+    void_regs_load(&saved);
+    return found;
+}
+
+void sub_A072A65B_lifted(void);
+void sub_A072A65B(void)
+{
+    uint32_t key = void_vm_readable(g_esp, 28) ? MEM32(g_esp + 4) : 0;
+    if (!key || !void_is_main_guest_thread()) { sub_A072A65B_lifted(); return; }
+    if (thumb_peek) {
+        thumb_peek = 0;
+        thumb_found = thumb_lookup(key, NULL);
+        g_eax = 0;
+        g_esp += 28;   /* return address and six arguments */
+        return;
+    }
+    uint32_t words[4]; for (unsigned i = 0; i < 4; ++i) words[i] = MEM32(key + 4 * i);
+    int force = MEM8(g_esp + 24) != 0, before = thumb_lookup(key, NULL);
+    uint64_t start = void_monotonic_ns();
+    sub_A072A65B_lifted();
+    uint64_t end = void_monotonic_ns();
+    static unsigned renders, loads;
+    if (before && !force && end - start < 250000000ull) { ++loads; return; }
+    if (++renders > 400) return;
+    uint32_t result = g_eax;
+    int segments = -1, after = 0;
+    /* The caller's key can live in a dead stack slot by now: rebuild it. */
+    void_regs saved;
+    void_regs_save(&saved);
+    uint32_t copy = g_esp - 16;
+    if (void_vm_writable(copy, 16)) {
+        g_esp = copy;
+        for (unsigned i = 0; i < 4; ++i) MEM32(copy + 4 * i) = words[i];
+        after = thumb_lookup(copy, &segments);
+    }
+    void_regs_load(&saved);
+    void_log("[thumb] render type=%08X group=%08X id=%08X.%08X %.1f ms result=%u reason=%s stored=%d packages=%d loads=%u",
+        words[0], words[1], words[2], words[3], (end - start) / 1e6, result & 0xFF,
+        force ? "forced" : before ? "record unusable" : "no record", after, segments, loads);
+}
+
+/* Family pictures of unchanged families come from N00x_FamilyThumbnails. */
+static int family_preview_stored(uint32_t manager, uint32_t id)
+{
+    if (!void_vm_readable(manager, 4) || MEM32(manager) != 0xA0DF3858u ||
+        !void_vm_writable(g_esp - 4, 4)) return 0;
+    void_regs saved;
+    void_regs_save(&saved);
+    uint32_t slot = g_esp - 4, args[3] = {id, 0x20732180u, slot};
+    g_esp = slot;
+    MEM32(slot) = 0;
+    thumb_peek = 1; thumb_found = 0;
+    void_call_guest_this(0xA0726A3Fu, manager, 3, args);
+    thumb_peek = 0;
+    void_regs_load(&saved);
+    return thumb_found;
+}
+
 static void remove_preview(unsigned index)
 {
     --job_count;
@@ -163,7 +294,7 @@ static int grow_preview_queue(void)
     return 1;
 }
 
-static int queue_preview(uint32_t owner, unsigned kind)
+static int queue_preview(uint32_t owner, unsigned kind, int ready)
 {
     if (!void_is_main_guest_thread() || owner == active_owner) return 0;
     uint32_t expected = kind == FAMILY_THUMBNAIL ? 0xA0DDB040u : 0xA0DDB444u;
@@ -187,8 +318,14 @@ static int queue_preview(uint32_t owner, unsigned kind)
         ++job_count;
         if (!had_work) preview_wait_ns = void_monotonic_ns();
     }
-    /* Slot +0x10 is SetImage. Leave the previous bitmap in place until replay. */
-    jobs[index] = (preview_job){owner, key, bitmap, submitted_frame, kind};
+    /* Slot +0x10 is SetImage. A refresh of the same entry keeps its picture
+     * until the replay; a reused slot is emptied now. */
+    if (!shown_matches(owner, bitmap, key)) {
+        uint32_t empty = 0;
+        void_call_guest_this(MEM32(table + 16), bitmap, 1, &empty);
+        shown_forget(owner);
+    }
+    jobs[index] = (preview_job){owner, key, bitmap, submitted_frame, kind, ready};
     /* The opening click may already have been dispatched before these jobs
      * exist. Give that first visible frame the same input grace period. */
     preview_input_ns = void_monotonic_ns();
@@ -198,7 +335,7 @@ static int queue_preview(uint32_t owner, unsigned kind)
 
 void s2_defer_family_preview(void)
 {
-    if (queue_preview(g_edi, FAMILY_THUMBNAIL)) {
+    if (queue_preview(g_edi, FAMILY_THUMBNAIL, family_preview_stored(g_ecx, MEM32(g_esp + 4)))) {
         g_eax = 0;
         g_esp += 24; /* Return address, ID, width, height, image IID and output */
     } else {
@@ -209,7 +346,7 @@ void s2_defer_family_preview(void)
 void sub_A07444D5(void);
 void s2_defer_lot_preview(void)
 {
-    if (queue_preview(g_ebx, LOT_THUMBNAIL)) {
+    if (queue_preview(g_ebx, LOT_THUMBNAIL, 1)) {
         g_eax = 0;
         g_esp += 4; /* cdecl: the caller removes the arguments */
     } else {
@@ -219,6 +356,7 @@ void s2_defer_lot_preview(void)
 
 static void cancel_preview(uint32_t owner)
 {
+    shown_forget(owner);
     for (unsigned index = 0; index < job_count; ++index) {
         if (jobs[index].owner != owner) continue;
         remove_preview(index);
@@ -249,25 +387,57 @@ void s2_preview_frame_submitted(void)
     if (void_is_main_guest_thread()) ++submitted_frame;
 }
 
-void s2_preview_tick(void)
+/* A shorter page of the family list only hides the slots it does not use
+ * (A074704A), their family ids stay. Replaying the setter would show such a
+ * slot again with a family of the previous page, so its job waits until the
+ * slot is shown (a refill replaces the job when the entry is another one).
+ * Slot +0x0C is the slot's own window; closing the panel does not hide it. */
+static int preview_held(const preview_job *job)
 {
-    if (!void_is_main_guest_thread()) return;
-    if ((!job_count && !preview_idle_job) || active_owner || submitted_frame == processed_frame) return;
-    if (preview_idle_job ? submitted_frame == preview_idle_frame :
-        submitted_frame == jobs[0].posted_frame) return;
+    uint32_t window = MEM32(job->owner + 12);
+    return window && MEM32(job->owner + 20) == job->bitmap &&
+        MEM32(job->owner + preview_key_offset(job->kind)) == job->key &&
+        void_vm_readable(window, 0xEC) && !(MEM32(window + 0xE8) & 1);
+}
+
+static int preview_step(int loads_only)
+{
+    if (!void_is_main_guest_thread()) return 0;
+    if ((!job_count && !preview_idle_job) || active_owner ||
+        (!loads_only && submitted_frame == processed_frame)) return 0;
     uint64_t now = void_monotonic_ns();
+    /* Stored pictures only load: fill them as soon as the finger is up,
+     * ahead of the renders. */
+    unsigned next = 0;
+    int ready = 0;
+    while (next < job_count && preview_held(&jobs[next])) ++next;
+    if (next == job_count && !preview_idle_job) {
+        preview_wait_ns = 0;
+        return 0;
+    }
+    if (!preview_wait_ns) preview_wait_ns = now;
+    if (!preview_input_ns || now - preview_input_ns >= 50000000ull)
+        for (unsigned i = 0; i < job_count && !ready; ++i)
+            if (jobs[i].ready && jobs[i].posted_frame != submitted_frame && !preview_held(&jobs[i])) {
+                next = i; ready = 1;
+            }
+    if (loads_only && !ready) return 0;
+    if (!ready && (preview_idle_job ? submitted_frame == preview_idle_frame :
+        submitted_frame == jobs[next].posted_frame)) return 0;
     int starved = preview_wait_ns && now - preview_wait_ns >= PREVIEW_MAX_WAIT_NS;
-    if (!starved && ((preview_input_ns && now - preview_input_ns < 300000000ull) ||
-        now < preview_resume_ns)) return;
-    if (starved && last_slow_job_end_ns && now < last_slow_job_end_ns + 250000000ull) return;
+    if (!ready && !starved && ((preview_input_ns && now - preview_input_ns < 300000000ull) ||
+        now < preview_resume_ns)) return 0;
+    if (!ready && starved && last_slow_job_end_ns && now < last_slow_job_end_ns + 250000000ull) return 0;
 #ifdef VOID_ANDROID_APP
     uint64_t touch_idle = void_android_preview_idle_ns();
-    if (starved) {
-        if (!touch_idle) return;
-    } else if (touch_idle < PREVIEW_TOUCH_QUIET_NS) return;
+    if (ready) {
+        starved = 0;
+    } else if (starved) {
+        if (!touch_idle) return 0;
+    } else if (touch_idle < PREVIEW_TOUCH_QUIET_NS) return 0;
 #endif
 
-    if (preview_idle_job) {
+    if (preview_idle_job && !ready) {
         void (*callback)(void) = preview_idle_job;
         preview_idle_job = NULL;
         processed_frame = submitted_frame;
@@ -307,14 +477,14 @@ void s2_preview_tick(void)
         void_regs_load(&saved);
         active_owner = 0;
         preview_wait_ns = job_count || preview_idle_job ? end : 0;
-        return;
+        return 0;
     }
 
 #ifdef VOID_ANDROID_APP
     uint64_t waited_ns = preview_wait_ns;
 #endif
-    preview_job job = jobs[0];
-    remove_preview(0);
+    preview_job job = jobs[next];
+    remove_preview(next);
     processed_frame = submitted_frame;
     active_owner = job.owner;
     void_regs saved;
@@ -340,9 +510,14 @@ void s2_preview_tick(void)
         } else {
             void_call_guest_this(0xA05DA671u, job.owner, 0, NULL);
         }
+        shown_set(job.owner, job.bitmap, job.key);
         uint64_t end = void_monotonic_ns();
         double ms = (end - start) / 1e6;
-        if (ms >= 12) {
+        if (ready) {
+            static unsigned ready_logs;
+            if (ready_logs++ < 200) void_log("[preview] %s loaded in %.1f ms (key=%08X, remaining=%u)",
+                job.kind == FAMILY_THUMBNAIL ? "family" : "lot", ms, job.key, job_count);
+        } else if (ms >= 12) {
             last_slow_job_end_ns = end;
 #ifdef __ANDROID__
             preview_cost after = preview_cost_now();
@@ -370,6 +545,16 @@ void s2_preview_tick(void)
     void_regs_load(&saved);
     active_owner = 0;
     preview_wait_ns = job_count || preview_idle_job ? void_monotonic_ns() : 0;
+    return ready;
+}
+
+void s2_preview_tick(void)
+{
+    /* A list of unchanged entries comes back within a few frames: load stored
+     * pictures for up to 30 ms per frame. Renders stay one per frame. */
+    uint64_t start = void_monotonic_ns();
+    for (int loaded = preview_step(0); loaded && void_monotonic_ns() - start < 30000000ull; )
+        loaded = preview_step(1);
 }
 
 /* Original CAS update drains every pending head while processed < this+0x64.

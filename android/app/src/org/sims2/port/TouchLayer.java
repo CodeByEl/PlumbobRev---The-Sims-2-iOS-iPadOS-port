@@ -89,7 +89,7 @@ final class TouchLayer extends View {
         }
         if((originKind&65)==65&&(originContext&(BUY|BUILD))!=0&&stableOrigin()){
             consumed=true;
-            GameActivity.nativeTouchCatalogInfo(downX/originWidth,downY/originHeight,originContext,originSize,originEpoch);
+            catalogHold();
         }
         if(!consumed&&(originKind&HOLD_BUTTON)!=0&&(originKind&(4|16))==0&&stableOrigin()){
             // An original button held like a mouse button: it acts on release over it (and repeats while held).
@@ -106,6 +106,9 @@ final class TouchLayer extends View {
         }
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
     };
+    private void catalogHold(){
+        GameActivity.nativeTouchCatalogInfo(downX/originWidth,downY/originHeight,originContext,originSize,originEpoch);
+    }
     TouchLayer(Context c,boolean castaway){
         super(c);this.castaway=castaway;density=c.getResources().getDisplayMetrics().density;threshold=8*density;fling=new OverScroller(c);
         ViewConfiguration config=ViewConfiguration.get(c);minFling=config.getScaledMinimumFlingVelocity();
@@ -306,7 +309,7 @@ final class TouchLayer extends View {
     }
     private boolean townLotGesture(){return originContext==TOWN&&(int)originToken==TOWN_LOT_TOOL;}
     private boolean navigation(){
-        if(castaway)return (originContext&(TOWN|LIVE|BUY|BUILD))!=0;
+        if(castaway)return (originContext&(TOWN|LIVE|BUY|BUILD|CAS))!=0;
         return (originContext&(TOWN|CAS))!=0&&!townLotGesture()||tool==1||((originContext&LIVE)!=0&&tool==0);
     }
     private boolean cameraAllowed(){return navigation()||townLotGesture()||((originContext&(BUY|BUILD))!=0&&tool>=2&&originToken!=0);}
@@ -493,7 +496,7 @@ final class TouchLayer extends View {
                     if(!GameActivity.nativeCsPoint(x/width,y/height,0,epoch)&&(int)expected==1)pickupAnchor=null;
                     return;
                 }
-                if(castaway&&(kind&3)==2){
+                if(castaway&&(kind&3)==2&&(mode&CAS)==0){
                     GameActivity.WorldTarget[] targets=GameActivity.nativeTouchTargets(x/width,y/height,GamePreferences.targetRadius());
                     if(targets==null||targets.length==0||!worldMatches()){tapTrace("drop targets="+(targets==null?-1:targets.length)+" matches="+worldMatches()+" context="+GameActivity.nativeTouchContext()+" tool="+Long.toHexString(GameActivity.nativeTouchToolToken()));pending=null;return;}
                     tapTrace("choices="+targets.length);
@@ -771,10 +774,10 @@ final class TouchLayer extends View {
             if(!castaway)syncToolToken(GameActivity.nativeTouchToolToken());
             else {
                 long next=GameActivity.nativeTouchToolToken();
-                if((int)next==2&&next!=token||(context&(BUY|BUILD))!=0)syncToolToken(next);
+                if((int)next==2&&next!=token||(context&(BUY|BUILD|CAS))!=0)syncToolToken(next);
             }
             if(retired||blocked){cameraContact(false);return true;}
-            tapTrace("gesture down="+e.getX()+","+e.getY()+" kind="+originKind+" context="+context+" token="+Long.toHexString(token));
+            if(tapTraceCount<160)tapTrace("gesture down="+e.getX()+","+e.getY()+" kind="+originKind+" context="+context+" token="+Long.toHexString(token));
             originContext=context;originToken=token;pointer=id;second=-1;
             originSize=GameActivity.nativeTouchGameSize();originEpoch=GameActivity.nativeTouchLayoutEpoch();
             originWidth=getWidth();originHeight=getHeight();originFillKind=castaway?0:GameActivity.nativeTouchFillKind();
@@ -849,7 +852,7 @@ final class TouchLayer extends View {
                 camera=true;
                 // The first finger hovered a HUD element; leave it as a mouse would, or its tooltip stays.
                 // A held catalog object would follow the cursor, so only navigation tools move it.
-                if(!castaway){
+                if(!castaway||(originContext&CAS)!=0){
                     if(uiFirst){if(navigation()&&(h&3)==2)point(e.getX(idx),e.getY(idx));}
                     else if(!navigation()||(originContext&CAS)!=0)warp(downX,downY);
                 }
@@ -963,7 +966,7 @@ final class TouchLayer extends View {
             if(objectTwist){objectTwist=false;consumed=true;}
             if(camera||uiPan){camera=uiPan=false;consumed=true;}
             if(id==pointer){
-                tapTrace("gesture up consumed="+consumed+" long="+longPressed+" multi="+multi+" moved="+tapMoved+" drag="+dragging+" held="+held);
+                if(tapTraceCount<160)tapTrace("gesture up ms="+e.getEventTime()+" duration="+(e.getEventTime()-chordTime)+" point="+e.getX(idx)+","+e.getY(idx)+" movement="+Math.hypot(e.getX(idx)-gestureX,e.getY(idx)-gestureY)+" consumed="+consumed+" long="+longPressed+" multi="+multi+" moved="+tapMoved+" drag="+dragging+" held="+held);
                 if(a==MotionEvent.ACTION_UP&&dragging&&!held&&!multi&&!consumed&&!widgetSwipe
                         &&(originKind&9)==9&&(originKind&(4|64))==0)startFling();
                 if(fillArmed){

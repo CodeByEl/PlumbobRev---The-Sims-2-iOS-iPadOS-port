@@ -22,6 +22,14 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
+#include <sys/resource.h>
+#include <sys/sysmacros.h>
+#ifdef __ANDROID__
+#include <android/api-level.h>
+#include <dlfcn.h>
+#include <linux/stat.h>
+#endif
 #ifdef VOID_ANDROID_APP
 #include <jni.h>
 #endif
@@ -469,6 +477,479 @@ uint32_t void_errno_to_win32(int e)
     }
 }
 
+/* Imported Downloads are input, including empty/in-progress copies. Only an
+ * inode exclusively created by this guest process can become writable. Keep
+ * this independent of directory/stat caches: an external copy can appear
+ * after a cached miss. The guest machine owns the table. */
+typedef struct package_path {
+    char *path;
+    dev_t dev;
+    ino_t ino;
+    int created, created_fd, checked, denied, unusable;
+    int probe_fd, probe_slot;
+    unsigned char *prefix;
+    size_t prefix_size;
+    off_t direct_size;
+    struct package_path *next;
+} package_path;
+static package_path *package_paths[2048];
+static unsigned package_denials, package_warnings;
+static package_path *package_probes[2048];
+static unsigned package_probe_next, package_probe_limit;
+static void package_forget(const char *path);
+
+#ifdef __ANDROID__
+static int package_statx_allowed(void)
+{
+    /* The library links at API 26; this libc entry point was added in 29. */
+    static int allowed = -1;
+    if (allowed < 0) {
+        int (*get_api)(void) = dlsym(RTLD_DEFAULT, "android_get_device_api_level");
+        allowed = get_api && get_api() >= 30;
+    }
+    return allowed;
+}
+#endif
+
+static const char *profile_data_relative(const char *path)
+{
+    if (!path_below(path, data_root)) return NULL;
+    const char *relative = path + strlen(data_root);
+    static const char *const roots[] = {
+        "/Documents/EA Games/The Sims 2 Legacy/",
+        "/Documents/EA Games/The Sims 2/",
+        "/Documents/Electronic Arts/The Sims Castaway Stories/"
+    };
+    for (unsigned i = 0; i < sizeof roots / sizeof *roots; ++i)
+        if (!strncasecmp(relative, roots[i], strlen(roots[i])))
+            return relative + strlen(roots[i]);
+    return NULL;
+}
+
+static const char *profile_package(const char *path)
+{
+    const char *extension = path ? strrchr(path, '.') : NULL;
+    return extension && !strcasecmp(extension, ".package") ? profile_data_relative(path) : NULL;
+}
+
+static int package_creation_candidate(const char *path)
+{
+    const char *relative = profile_data_relative(path);
+    return (relative && !strncasecmp(relative, "Downloads/", 10)) ||
+        (path_below(path, data_root) && !strncasecmp(path + strlen(data_root), "/Temp/", 6));
+}
+
+static int downloads_package(const char *path)
+{
+    const char *relative = profile_package(path);
+    return relative && !strncasecmp(relative, "Downloads/", 10);
+}
+
+static package_path *package_record(const char *path, int create)
+{
+    uint32_t hash = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)path; *p; ++p) hash = (hash ^ *p) * 16777619u;
+    package_path **bucket = &package_paths[hash % 2048];
+    for (package_path *p = *bucket; p; p = p->next)
+        if (!strcmp(p->path, path)) return p;
+    if (!create) return NULL;
+    package_path *p = calloc(1, sizeof *p);
+    if (!p) return NULL;
+    p->created_fd = -1;
+    p->probe_fd = p->probe_slot = -1;
+    p->direct_size = -1;
+    p->path = strdup(path);
+    if (!p->path) { free(p); return NULL; }
+    p->next = *bucket;
+    return *bucket = p;
+}
+
+static int package_created_inode(const char *path, const struct stat *st)
+{
+    package_path *p = package_record(path, 0);
+    return p && p->created && p->dev == st->st_dev && p->ino == st->st_ino;
+}
+
+static void package_note_created(const char *path, int fd)
+{
+    struct stat st;
+    if (!package_creation_candidate(path) || fstat(fd, &st)) return;
+    package_path *p = package_record(path, 1);
+    if (p && p->created && p->dev == st.st_dev && p->ino == st.st_ino) return;
+    if (p) {
+        /* Retain the inode: an externally unlinked file must not grant its
+         * writable capability to an unrelated file reusing the inode number. */
+        if (p->created_fd >= 0) close(p->created_fd);
+        p->created_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        p->created = p->created_fd >= 0;
+        p->dev = st.st_dev; p->ino = st.st_ino;
+        p->direct_size = -1;
+        p->unusable = 0;
+    }
+}
+
+static void package_note_removed(const char *path)
+{
+    package_path *p = package_record(path, 0);
+    if (!p) return;
+    if (p->created_fd >= 0) close(p->created_fd);
+    p->created_fd = -1;
+    p->created = p->checked = 0;
+    p->direct_size = -1;
+    package_forget(path);
+}
+
+static void package_note_moved(const char *from, const char *to)
+{
+    package_path *source = package_record(from, 0);
+    struct stat st;
+    if (!source || !source->created || stat(to, &st) || source->dev != st.st_dev || source->ino != st.st_ino) return;
+    package_path *target = package_record(to, 1);
+    if (target) {
+        if (target->created_fd >= 0) close(target->created_fd);
+        target->created_fd = source->created_fd;
+        source->created_fd = -1;
+        target->created = 1; target->dev = st.st_dev; target->ino = st.st_ino;
+    }
+    package_note_removed(from);
+}
+
+static int package_deny(const char *path)
+{
+    package_path *p = package_record(path, 1);
+    if ((!p || !p->denied) && package_denials < 20) {
+        ++package_denials;
+        void_log("[downloads] refused write: %s", path);
+    }
+    if (p) p->denied = 1;
+    void_set_last_error(ERROR_ACCESS_DENIED_);
+    return 1;
+}
+
+static int refuse_download(const char *path)
+{
+    struct stat st;
+    if (!downloads_package(path)) return 0;
+    if (!stat(path, &st)) {
+        if (package_created_inode(path, &st)) return 0;
+        return package_deny(path);
+    }
+    /* A failed access check does not authorize creation/replacement. */
+    return errno != ENOENT && errno != ENOTDIR ? package_deny(path) : 0;
+}
+
+/* Linux has no unlink-by-fd; an external rename can still race this final check. */
+static int package_refuse_unlink(const char *path)
+{
+    if (!downloads_package(path)) return 0;
+    package_path *p = package_record(path, 0);
+    struct stat held, current;
+    if (!p || !p->created || p->created_fd < 0 || fstat(p->created_fd, &held) ||
+            lstat(path, &current) || held.st_dev != p->dev || held.st_ino != p->ino ||
+            current.st_dev != held.st_dev || current.st_ino != held.st_ino)
+        return package_deny(path);
+    return 0;
+}
+
+/* Avoid the check/open race for destinations under Downloads. In particular,
+ * never pass O_TRUNC to open before checking the descriptor's real inode. */
+static int package_open_destination(const char *path, int flags)
+{
+    if (!downloads_package(path)) {
+        struct stat st;
+        int fresh = package_creation_candidate(path) && stat(path, &st) && errno == ENOENT;
+        int fd = open(path, flags | (fresh ? O_EXCL : 0), 0664);
+        if (fd >= 0 && fresh) package_note_created(path, fd);
+        return fd;
+    }
+    struct stat st;
+    int exists = !stat(path, &st);
+    if (exists && !package_created_inode(path, &st)) { errno = EACCES; return -1; }
+    int safe = (flags & ~O_TRUNC) | O_NOFOLLOW;
+    if (!exists) safe |= O_EXCL;
+    int fd = open(path, safe, 0664);
+    if (fd < 0) { if (errno == EEXIST && !exists) errno = EACCES; return -1; }
+    if (!exists) package_note_created(path, fd);
+    if (fstat(fd, &st) || !package_created_inode(path, &st)) {
+        close(fd); errno = EACCES; return -1;
+    }
+    if ((flags & O_TRUNC) && ftruncate(fd, 0)) { int e = errno; close(fd); errno = e; return -1; }
+    return fd;
+}
+
+static uint32_t package_u32(const unsigned char *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static int package_incomplete(const unsigned char *header, ssize_t got, off_t size)
+{
+    if (got < 96) return 1;
+    if (memcmp(header, "DBPF", 4)) return 0;
+    uint64_t end = (uint64_t)package_u32(header + 40) + package_u32(header + 44);
+    return end > (uint64_t)size;
+}
+
+static int package_direct_size(const char *path, off_t *size)
+{
+    if (!profile_package(path)) return 0;
+    package_path *p = package_record(path, 0);
+    if (!p || p->created || p->direct_size < 0) return 0;
+    if (size) *size = p->direct_size;
+    return 1;
+}
+
+static void package_fix_stat(const char *path, struct stat *st)
+{
+    off_t size;
+    if (package_direct_size(path, &size) && st->st_size < size) st->st_size = size;
+}
+
+/* FUSE above old sdcardfs can retain i_size=0 even after SETATTR. O_DIRECT
+ * bypasses that upper inode's EOF check. Some lower file systems also require
+ * aligned reads, so handle arbitrary guest offsets through a bounce block. */
+static ssize_t package_direct_pread(int fd, void *out, size_t size, off_t offset)
+{
+    ssize_t n;
+    do { n = pread(fd, out, size, offset); } while (n < 0 && errno == EINTR);
+    if (n >= 0 || errno != EINVAL || !size) return n;
+    void *block = NULL;
+    if (posix_memalign(&block, 4096, 4096)) { errno = ENOMEM; return -1; }
+    size_t total = 0;
+    while (total < size) {
+        off_t at = offset + (off_t)total, aligned = at & ~(off_t)4095;
+        size_t skip = (size_t)(at - aligned);
+        n = pread(fd, block, 4096, aligned);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { int e = errno; free(block); errno = e; return -1; }
+        if ((size_t)n <= skip) break;
+        size_t take = (size_t)n - skip;
+        if (take > size - total) take = size - total;
+        memcpy((char *)out + total, (char *)block + skip, take);
+        total += take;
+        if (n < 4096) break;
+    }
+    free(block);
+    return (ssize_t)total;
+}
+
+static int copy_fd_contents(int in, int out, int direct)
+{
+    char bytes[65536];
+    off_t offset = 0;
+    for (;;) {
+        ssize_t n;
+        do { n = direct ? package_direct_pread(in, bytes, sizeof bytes, offset) : read(in, bytes, sizeof bytes); }
+        while (n < 0 && errno == EINTR);
+        if (n <= 0) return n < 0 ? errno : 0;
+        size_t written = 0;
+        while (written < (size_t)n) {
+            ssize_t count = write(out, bytes + written, (size_t)n - written);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) return count < 0 ? errno : EIO;
+            written += (size_t)count;
+        }
+        offset += n;
+    }
+}
+
+static int package_measure_direct(int fd, const unsigned char *header, ssize_t got, off_t *size)
+{
+    if (got < 0) return 0;
+    if (got < 4096) { *size = got; return 1; }
+    uint64_t guess = 4096;
+    if (!memcmp(header, "DBPF", 4)) {
+        uint64_t index_end = (uint64_t)package_u32(header + 40) + package_u32(header + 44);
+        if (index_end > guess) guess = index_end;
+    }
+    unsigned char byte;
+    uint64_t low = 4096, high = guess;
+    for (;;) {
+        ssize_t n = package_direct_pread(fd, &byte, 1, (off_t)high);
+        if (n < 0) return 0;
+        if (!n) break;
+        low = high + 1;
+        if (high > (uint64_t)INT64_MAX / 2) return 0;
+        high *= 2;
+    }
+    /* A DBPF index normally ends exactly at EOF: prove it in two byte probes. */
+    if (high > low && package_direct_pread(fd, &byte, 1, (off_t)(high - 1)) == 1) {
+        *size = (off_t)high; return 1;
+    }
+    while (low < high) {
+        uint64_t middle = low + (high - low) / 2;
+        ssize_t n = package_direct_pread(fd, &byte, 1, (off_t)middle);
+        if (n < 0) return 0;
+        if (n) low = middle + 1; else high = middle;
+    }
+    *size = (off_t)low;
+    return 1;
+}
+
+/* Reuse the enumeration probe for the first real read. Otherwise checking
+ * 1000 mods adds 1000 FUSE opens and header reads to startup. Keep a bounded
+ * pool, leaving descriptor room for the rest of the engine on older Android. */
+static void package_keep_probe(package_path *p, int fd, const unsigned char *bytes, ssize_t got)
+{
+    if (!package_probe_limit) {
+        struct rlimit limit;
+        unsigned available = !getrlimit(RLIMIT_NOFILE, &limit) && limit.rlim_cur < 8192
+            ? (limit.rlim_cur >= 4 ? (unsigned)limit.rlim_cur / 4 : 1) : 2048;
+        package_probe_limit = available;
+    }
+    if (p->probe_fd >= 0) {
+        close(p->probe_fd); free(p->prefix);
+        package_probes[p->probe_slot] = NULL;
+    }
+    unsigned slot = package_probe_next++ % package_probe_limit;
+    package_path *old = package_probes[slot];
+    if (old) { close(old->probe_fd); free(old->prefix); old->probe_fd = old->probe_slot = -1; old->prefix = NULL; old->prefix_size = 0; }
+    p->probe_fd = fd; p->probe_slot = (int)slot; p->prefix = NULL; p->prefix_size = 0;
+    if (got > 0 && (p->prefix = malloc((size_t)got))) { memcpy(p->prefix, bytes, (size_t)got); p->prefix_size = (size_t)got; }
+    package_probes[slot] = p;
+}
+
+static int package_take_probe(const char *path, unsigned char **prefix, size_t *size)
+{
+    package_path *p = package_record(path, 0);
+    if (!p || p->created || p->probe_fd < 0) return -1;
+    int fd = p->probe_fd;
+    *prefix = p->prefix; *size = p->prefix_size;
+    package_probes[p->probe_slot] = NULL;
+    p->probe_fd = p->probe_slot = -1; p->prefix = NULL; p->prefix_size = 0;
+    return fd;
+}
+
+static void package_forget(const char *path)
+{
+    package_path *p = package_record(path, 0);
+    if (!p) return;
+    if (p->probe_fd >= 0) {
+        close(p->probe_fd); free(p->prefix);
+        package_probes[p->probe_slot] = NULL;
+        p->probe_fd = p->probe_slot = -1; p->prefix = NULL; p->prefix_size = 0;
+    }
+    p->checked = 0; p->direct_size = -1; p->unusable = 0;
+}
+
+/* One header probe per imported package, including enumeration before open.
+ * Only suspicious files need a kernel refresh. Never issue statx on API <30:
+ * those app seccomp filters may kill the process rather than return ENOSYS. */
+static int package_prepare(const char *path, int fd, struct stat *result, off_t *direct_result)
+{
+    if (direct_result) *direct_result = -1;
+    if (result && !S_ISREG(result->st_mode)) return 0;
+    if (!profile_package(path)) return 0;
+    package_path *p = package_record(path, 1);
+    if (p && p->created) return 0;
+    if (p && p->checked) {
+        struct stat identity, current;
+        int ok = fd >= 0 ? !fstat(fd, &identity) : result ? (identity = *result, 1) : !stat(path, &identity);
+        if (ok && identity.st_dev == p->dev && identity.st_ino == p->ino &&
+                !stat(path, &current) && current.st_dev == p->dev && current.st_ino == p->ino) {
+            if (result) package_fix_stat(path, result);
+            if (direct_result) *direct_result = p->direct_size;
+            return p->unusable;
+        }
+        package_forget(path);
+    }
+    int own_fd = fd < 0;
+    struct stat st;
+    unsigned char header[4096];
+    size_t probe_size = downloads_package(path) ? sizeof header : 96;
+    ssize_t got = -1;
+    off_t old_size = -1;
+    int direct = 0;
+    off_t measured = -1;
+    void_blocking_begin();
+    if (own_fd) fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode)) {
+        old_size = st.st_size;
+        got = pread(fd, header, probe_size, 0);
+        if (package_incomplete(header, got, st.st_size)) {
+#ifdef __ANDROID__
+            if (package_statx_allowed()) {
+                struct statx sx;
+                syscall(__NR_statx, fd, "", AT_EMPTY_PATH | AT_STATX_FORCE_SYNC, STATX_SIZE, &sx);
+            }
+#endif
+            fstat(fd, &st);
+            /* Some Android 4.14 FUSE/sdcardfs stacks ignore FORCE_SYNC.
+             * An atime-only SETATTR asks the daemon for the current inode
+             * attributes without changing contents, length or mtime. */
+            if (st.st_size == old_size && package_incomplete(header, got, st.st_size)) {
+                struct timespec times[2] = {{0, UTIME_NOW}, {0, UTIME_OMIT}};
+                if (!futimens(fd, times)) fstat(fd, &st);
+            }
+            got = pread(fd, header, probe_size, 0);
+            if (package_incomplete(header, got, st.st_size)) {
+                char descriptor[64];
+                snprintf(descriptor, sizeof descriptor, "/proc/self/fd/%d", fd);
+                int bypass = open(own_fd ? path : descriptor, O_RDONLY | O_CLOEXEC | O_DIRECT);
+                struct stat probe_st;
+                if (bypass >= 0 && (fstat(bypass, &probe_st) ||
+                        probe_st.st_dev != st.st_dev || probe_st.st_ino != st.st_ino)) {
+                    close(bypass); bypass = -1;
+                }
+                if (bypass >= 0) {
+                    ssize_t actual = package_direct_pread(bypass, header, sizeof header, 0);
+                    if (package_measure_direct(bypass, header, actual, &measured) &&
+                            (measured != st.st_size || actual > got)) {
+                        direct = 1; st.st_size = measured; got = actual;
+                        if (own_fd) { close(fd); fd = bypass; bypass = -1; }
+                    }
+                    if (bypass >= 0) close(bypass);
+                }
+            }
+        }
+    }
+    void_blocking_end();
+    if (direct_result && direct) *direct_result = measured;
+    struct stat identity, current;
+    int cacheable = old_size >= 0 && !fstat(fd, &identity) &&
+        identity.st_dev == st.st_dev && identity.st_ino == st.st_ino &&
+        !stat(path, &current) && current.st_dev == st.st_dev && current.st_ino == st.st_ino &&
+        (!own_fd || !result || (result->st_dev == st.st_dev && result->st_ino == st.st_ino));
+    if (!cacheable) {
+        if (own_fd && direct_result) *direct_result = -1;
+        if (own_fd && fd >= 0) close(fd);
+        package_forget(path);
+        return 0;
+    }
+    if (p) {
+        p->checked = 1; p->dev = st.st_dev; p->ino = st.st_ino;
+        if (direct) p->direct_size = measured;
+    }
+    if (own_fd && fd >= 0) {
+        if (p && old_size >= 0 && downloads_package(path)) package_keep_probe(p, fd, header, got);
+        else close(fd);
+    }
+    if (old_size < 0) return 0;
+    if (st.st_size != old_size) {
+        dircache_changed(path);
+        void_readcache_changed(path);
+        dircache_refreshed(path, &st);
+        void_log("[packages] refreshed %lld -> %lld: %s", (long long)old_size, (long long)st.st_size, path);
+    }
+    if (result) *result = st;
+    int unusable = 0;
+    if (downloads_package(path)) {
+        const char *reason = got >= 12 && !memcmp(header, "DBPF", 4) && package_u32(header + 4) == 2
+            ? "DBPF 2.x (The Sims 3/4)"
+            : package_incomplete(header, got, st.st_size) ? "incomplete (index outside the file)"
+            : st.st_size == 96 && !memcmp(header, "DBPF", 4) && !package_u32(header + 36) ? "empty 96-byte package"
+            : got >= 96 && memcmp(header, "DBPF", 4) ? "not a DBPF package"
+            : got >= 96 && package_u32(header + 4) != 1 ? "unsupported DBPF version"
+            : got >= 96 && !package_u32(header + 36) ? "empty package (no index entries)"
+            : got >= 96 && !memcmp(header, "DBPF", 4) && package_u32(header + 32) == 7 && !package_u32(header + 60)
+                ? "unsupported DBPF index 7.0" : NULL;
+        unusable = reason != NULL;
+        if (p) p->unusable = unusable;
+        if (reason && package_warnings < 20) { ++package_warnings; void_log("[downloads] %s: %s", reason, path); }
+    }
+    return unusable;
+}
+
 /* ----------------------------------------------------------- file objects */
 typedef struct file_t {
     int fd;
@@ -478,6 +959,11 @@ typedef struct file_t {
     int delete_on_close;
     int writable;         /* counted in the directory cache's writers */
     int game_readonly;    /* guest requested writes to an existing original */
+    int mod_readonly;     /* existing Downloads input, including empty files */
+    int direct_read_fd;
+    off_t direct_size;    /* inode identity follows retained handles across rename */
+    unsigned char *package_prefix;
+    size_t package_prefix_size;
     char line[512];       /* buffered guest console output */
     size_t line_len;
     /* Sequential WriteFile data not yet handed to the file system (see
@@ -506,6 +992,23 @@ static file_t *dirty_files;           /* handles holding buffered writes (machin
 static file_t *live_files;            /* machine held; identities follow renamed paths */
 static int file_handles_ready;        /* published by the first guest file open */
 static pthread_mutex_t zip_copy_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void file_package_stat(file_t *f, struct stat *st)
+{
+    if (f->direct_size >= 0 && st->st_size < f->direct_size) st->st_size = f->direct_size;
+}
+
+static void file_package_truncated(const char *path, int fd)
+{
+    struct stat target;
+    if (!fstat(fd, &target)) for (file_t *f = live_files; f; f = f->file_next) {
+        struct stat opened;
+        int same = f->lazy ? !strcmp(f->host_path, path) : f->fd >= 0 && !fstat(f->fd, &opened) &&
+            opened.st_dev == target.st_dev && opened.st_ino == target.st_ino;
+        if (same && f->direct_size >= 0) f->direct_size = 0;
+    }
+    package_forget(path);
+}
 
 /* All save state is protected by the guest machine, including the lifecycle query.
  * Package renames are intermediate publications. The game's successful whole-Save
@@ -942,10 +1445,15 @@ static void file_destroy(void_object *o)
     if (f->cache_wrote) void_readcache_flush_key(f->path_key);
     file_unlist(f);
     free(f->wbuf);
+    free(f->package_prefix);
+    if (f->direct_read_fd >= 0 && f->direct_read_fd != f->fd) close(f->direct_read_fd);
     f->wbuf = NULL;
     if (f->fd >= 0 && !f->std_stream) { VSTAT_BEGIN(start); close(f->fd); VSTAT_END(start, VS_CLOSE, 0); }
     if (f->writable && f->host_path) dircache_writer(f->host_path, -1);
-    if (f->delete_on_close && f->host_path && (neighborhood_scratch(f->host_path) || neighborhood_mutation(f->host_path, NULL)) && !unlink(f->host_path)) {
+    if (f->delete_on_close && f->host_path && !refuse_download(f->host_path) &&
+            (neighborhood_scratch(f->host_path) || neighborhood_mutation(f->host_path, NULL)) &&
+            !package_refuse_unlink(f->host_path) && !unlink(f->host_path)) {
+        package_note_removed(f->host_path);
         dircache_removed(f->host_path);
         void_readcache_changed(f->host_path);
     }
@@ -956,6 +1464,8 @@ static uint32_t file_handle(int fd, char *host_path, int std_stream)
 {
     void_object *o = void_object_new(VOID_OBJ_FILE, sizeof(file_t));
     file_t *f = (file_t *)o->data;
+    f->direct_read_fd = -1;
+    f->direct_size = -1;
     f->fd = fd;
     f->std_stream = std_stream;
     f->host_path = host_path;
@@ -1064,15 +1574,24 @@ static int file_open_now(file_t *f, uint32_t h)
         char *path = strdup(f->host_path);
         if (!path) { errno = ENOMEM; return -1; }
         int flags = f->lazy_flags;
+        if ((flags & O_ACCMODE) == O_RDONLY && (f->direct_size >= 0 || package_direct_size(path, NULL))) flags |= O_DIRECT;
         VSTAT_BEGIN(start);
-        void_blocking_begin();
-        int fd = open(path, flags, 0664);
-        int e = errno;
-        void_blocking_end();
+        int fd = (flags & O_ACCMODE) == O_RDONLY
+            ? package_take_probe(path, &f->package_prefix, &f->package_prefix_size) : -1;
+        int e = 0;
+        if (fd < 0) {
+            void_blocking_begin();
+            fd = open(path, flags, 0664);
+            e = errno;
+            void_blocking_end();
+        }
         VSTAT_END(start, VS_OPEN, 0);
         IOTRACE("M %08X %08X %llu %s\n", h, (unsigned)flags,
             (unsigned long long)((void_stat_now() - start) / 1000), path);
         int same_path = f->host_path && !strcmp(path, f->host_path);
+        off_t direct_size = -1;
+        if (fd >= 0) package_prepare(path, fd, NULL, &direct_size);
+        if (direct_size >= 0) { f->direct_size = direct_size; f->path_key = 0; }
         free(path);
         if (!f->lazy || !same_path) {
             if (fd >= 0) close(fd);
@@ -1090,6 +1609,7 @@ static int file_open_now(file_t *f, uint32_t h)
             return -1;
         }
         f->fd = fd;
+        if (flags & O_DIRECT) f->direct_read_fd = fd;
         f->lazy = 0;
         if ((flags & O_ACCMODE) != O_RDONLY) {
             f->writable = 1;
@@ -1106,6 +1626,13 @@ static off_t file_seek(file_t *f, int64_t distance, int whence)
 {
     if (f->lazy) return lazy_seek(f, distance, whence);
     off_t logical;
+    if (whence == SEEK_END && f->direct_size >= 0) {
+        logical = f->direct_size;
+        struct stat st;
+        if (!fstat(f->fd, &st) && st.st_size > logical) logical = st.st_size;
+        if (logical + (off_t)distance < 0) { errno = EINVAL; return -1; }
+        return lseek(f->fd, logical + (off_t)distance, SEEK_SET);
+    }
     if (whence == SEEK_END && void_readcache_size(f->path_key, &logical)) {
         struct stat st;
         if (!fstat(f->fd, &st) && st.st_size > logical) logical = st.st_size;
@@ -1124,6 +1651,7 @@ static off_t lazy_seek(file_t *f, int64_t distance, int whence)
         struct stat st;
         if (f->zip_entry) st.st_size = (off_t)f->zip_entry->size;
         else if (dircache_stat(f->host_path, &st)) return -1;
+        file_package_stat(f, &st);
         base = st.st_size;
         off_t logical;
         if (void_readcache_size(f->path_key, &logical) && logical > base) base = logical;
@@ -1145,6 +1673,20 @@ int void_file_host_fd(uint32_t h)
 }
 
 static uint32_t std_handles[3];
+
+static int file_direct_reader(file_t *f)
+{
+    if (f->direct_read_fd >= 0) return f->direct_read_fd;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/self/fd/%d", f->fd);
+    void_blocking_begin();
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_DIRECT);
+    int e = errno;
+    void_blocking_end();
+    if (fd < 0) { errno = e; return -1; }
+    if (f->direct_read_fd >= 0) { close(fd); return f->direct_read_fd; }
+    return f->direct_read_fd = fd;
+}
 
 void void_files_std_init(void)
 {
@@ -1209,6 +1751,12 @@ static uint32_t create_file_uncounted(const char *path, uint32_t access, uint32_
         return h;
     }
     int write = (access & (GENERIC_WRITE_ | FILE_WRITE_DATA_ | FILE_APPEND_DATA_ | 0x10000000u)) != 0;
+    int download = downloads_package(host);
+    if (download && (write || (access & (0x00010000u | 0x00000100u | 0x00000010u | 0x00040000u | 0x00080000u)) ||
+            disposition == CREATE_ALWAYS_ || disposition == TRUNCATE_EXISTING_ ||
+            (flags & FILE_FLAG_DELETE_ON_CLOSE_)) && refuse_download(host)) {
+        free(host); return WIN_INVALID_HANDLE;
+    }
     const zm_entry *archived = s2_zip_find(host);
     /* exists comes from the directory cache: no extra lstat on the hot read-open path. */
     int original_exists = (exists || archived) && original_game_path(host);
@@ -1238,6 +1786,7 @@ static uint32_t create_file_uncounted(const char *path, uint32_t access, uint32_
         return WIN_INVALID_HANDLE;
     }
     if ((oflags & O_CREAT) && !write) oflags = (oflags & ~O_ACCMODE) | O_RDWR;
+    if (!exists && (oflags & O_CREAT) && package_creation_candidate(host)) oflags |= O_EXCL;
     /* An existing file needs no O_CREAT: on Android's FUSE an O_CREAT open of
      * a name the kernel has not looked up yet is a CREATE request, which
      * MediaProvider answers in ~15 ms instead of ~1 ms. */
@@ -1279,7 +1828,7 @@ static uint32_t create_file_uncounted(const char *path, uint32_t access, uint32_
         fd = -1;
         errno = ENOENT;
     } else if ((regular || existing_original_write) && !(oflags & (O_CREAT | O_TRUNC)) &&
-               !(flags & FILE_FLAG_DELETE_ON_CLOSE_) && files_lazy_open()) {
+               !(flags & FILE_FLAG_DELETE_ON_CLOSE_) && !(download && write) && files_lazy_open()) {
         fd = -1;                        /* see files_lazy_open */
         lazy = 1;
     } else {
@@ -1289,10 +1838,16 @@ static uint32_t create_file_uncounted(const char *path, uint32_t access, uint32_
         int saving = neighborhood_path(host) || (path_below(host, data_root) && neighborhood_scratch(host));
         if (saving) ++neighborhood_inflight;
         /* Opening through FUSE waits on MediaProvider; the guest state is not touched. */
-        void_blocking_begin();
-        fd = open(host, oflags, 0664);
-        int e = errno;
-        void_blocking_end();
+        int e;
+        if (download && (write || (oflags & (O_CREAT | O_TRUNC)))) {
+            fd = package_open_destination(host, oflags);
+            e = errno;
+        } else {
+            void_blocking_begin();
+            fd = open(host, oflags, 0664);
+            e = errno;
+            void_blocking_end();
+        }
         if (saving) --neighborhood_inflight;
         errno = e;
     }
@@ -1305,15 +1860,20 @@ static uint32_t create_file_uncounted(const char *path, uint32_t access, uint32_
         void_set_last_error(code);
         return WIN_INVALID_HANDLE;
     }
+    if (oflags & O_TRUNC) file_package_truncated(host, fd);
+    if (fd >= 0 && (oflags & O_EXCL)) package_note_created(host, fd);
     uint32_t h = file_handle(fd, host, 0);
     file_t *f = file_get(h);
+    struct stat mod_st;
+    f->mod_readonly = download && (fd < 0 || fstat(fd, &mod_st) || !package_created_inode(host, &mod_st));
+    if (exists && !(oflags & O_TRUNC)) package_prepare(host, fd, NULL, &f->direct_size);
     if (oflags & O_TRUNC)
         for (file_t *other = live_files; other; other = other->file_next)
             if (!strcmp(other->host_path, host)) other->zip_entry = NULL;
     if (flags & FILE_FLAG_DELETE_ON_CLOSE_) f->delete_on_close = 1;
     f->game_readonly = existing_original_write;
     if (!exists) dircache_created(host, 0);
-    f->path_key = file_path_key(host);
+    f->path_key = f->direct_size >= 0 ? 0 : file_path_key(host);
     f->cached_reads = (oflags & O_ACCMODE) != O_WRONLY;
     f->lazy = lazy;
     f->lazy_flags = oflags;
@@ -1418,14 +1978,31 @@ WINAPI_EXPORT(K32, ReadFile, 5)
         }
     }
     if (file_open_now(f, h)) { void_set_last_error(void_errno_to_win32(errno)); return 0; }
+    if (f->package_prefix && size) {
+        off_t at = overlapped ? overlapped_offset(overlapped) : lseek(f->fd, 0, SEEK_CUR);
+        if (at >= 0 && (uint64_t)at <= f->package_prefix_size && size <= f->package_prefix_size - (size_t)at) {
+            if (!overlapped && lseek(f->fd, at + size, SEEK_SET) < 0) { void_set_last_error(void_errno_to_win32(errno)); return 0; }
+            memcpy(GPTR(buffer), f->package_prefix + at, size);
+            if (read_out) MEM32(read_out) = size;
+            if (overlapped) { MEM32(overlapped) = 0; MEM32(overlapped + 4) = size; }
+            IOTRACE("P %08X %u %lld %lld\n", h, size, (long long)at, (long long)(at + size));
+            return 1;
+        }
+    }
     void_readcache_flush_key(f->path_key);
     int fd = f->fd;
-    off_t offset = overlapped ? overlapped_offset(overlapped) : 0;
+    int direct = f->direct_size >= 0;
+    int direct_fd = direct ? file_direct_reader(f) : -1;
+    if (direct && direct_fd < 0) { void_set_last_error(void_errno_to_win32(errno)); return 0; }
+    off_t offset = overlapped ? overlapped_offset(overlapped) : direct ? lseek(fd, 0, SEEK_CUR) : 0;
     ssize_t got;
     int blocking = size != 0;
     VSTAT_BEGIN(start);
     if (blocking) void_blocking_begin();
-    if (overlapped) {
+    if (direct) {
+        got = package_direct_pread(direct_fd, GPTR(buffer), size, offset);
+        if (got >= 0 && !overlapped && lseek(fd, offset + got, SEEK_SET) < 0) got = -1;
+    } else if (overlapped) {
         got = pread(fd, GPTR(buffer), size, offset);
     } else {
         size_t total = 0;
@@ -1466,6 +2043,7 @@ WINAPI_EXPORT(K32, WriteFile, 5)
         return 1;
     }
     if (f->game_readonly) { refuse_game_path(f->host_path); return 0; }
+    if (f->mod_readonly) { package_deny(f->host_path); return 0; }
     if (size && !neighborhood_mutation(f->host_path, f)) return 0;
     if (file_open_now(f, h)) { void_set_last_error(void_errno_to_win32(errno)); return 0; }
     IOTRACE("W %08X %u %lld %lld %u\n", h, size, overlapped ? (long long)overlapped_offset(overlapped) : -1LL,
@@ -1566,6 +2144,7 @@ static int file_size_of(file_t *f, struct stat *st)
     if (!f) return -1;
     if (f->zip_entry) return s2_zip_stat(f->host_path, st);
     if (f->lazy ? dircache_stat(f->host_path, st) : fstat(f->fd, st)) return -1;
+    file_package_stat(f, st);
     off_t logical;
     if (void_readcache_size(f->path_key, &logical) && logical > st->st_size) st->st_size = logical;
     if (f->wlen) {
@@ -1650,6 +2229,7 @@ WINAPI_EXPORT(K32, SetEndOfFile, 1)
     file_t *f = object ? object->data : NULL;
     if (!f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
     if (original_game_path(f->host_path)) { refuse_game_path(f->host_path); return 0; }
+    if (f->mod_readonly) { package_deny(f->host_path); return 0; }
     if (!neighborhood_mutation(f->host_path, f)) return 0;
     if (f->wlen && file_flush(f)) { void_set_last_error(void_errno_to_win32(f->werr)); f->werr = 0; return 0; }
     if (file_open_now(f, ARG(0))) { void_set_last_error(void_errno_to_win32(errno)); return 0; }
@@ -1665,6 +2245,9 @@ WINAPI_EXPORT(K32, SetEndOfFile, 1)
     if (!kept) { f->cache_wrote = 1; return 1; }
     int error = write_back_released(f->fd, f->path_key, pos);
     if (error) { void_set_last_error(void_errno_to_win32(error)); return 0; }
+    package_path *package = f->host_path ? package_record(f->host_path, 0) : NULL;
+    if (package && package->direct_size >= 0) package->direct_size = pos;
+    if (f->direct_size >= 0) f->direct_size = pos;
     return 1;
 }
 
@@ -1744,6 +2327,10 @@ static uint32_t delete_file(const char *path)
     files_flush_all();
     VSTAT_BEGIN(start);
     char *host = to_host(path, NULL, NULL);
+    if (host && refuse_download(host)) {
+        IOTRACE("D denied %08X %08X %s\n", g_cur_func, void_vm_readable(g_esp, 4) ? MEM32(g_esp) : 0, host);
+        free(host); return 0;
+    }
     int ok = 0, error = errno;
     if (host && original_game_object(host) && refuse_game_path(host)) {
         error = ERROR_ACCESS_DENIED_;
@@ -1754,11 +2341,13 @@ static uint32_t delete_file(const char *path)
          * keep their own locks; the last error goes to the guest afterwards. */
         int saving = neighborhood_path(host) && !neighborhood_scratch(host);
         if (saving) ++neighborhood_inflight;
-        void_blocking_begin();
-        ok = !unlink(host);
-        error = errno;
+        int download = downloads_package(host);
+        if (!download) void_blocking_begin();
+        if (download && package_refuse_unlink(host)) error = EACCES;
+        else { ok = !unlink(host); error = errno; }
         if (ok) { dircache_removed(host); void_readcache_changed(host); }
-        void_blocking_end();
+        if (!download) void_blocking_end();
+        if (ok) package_note_removed(host);
         if (saving) { --neighborhood_inflight; neighborhood_saved = 0; }
     }
     VSTAT_END(start, VS_DIROP, 0);
@@ -1797,10 +2386,55 @@ static int sync_move_directory(const char *path, uint64_t *ns)
     return error;
 }
 
+/* Old sdcardfs rejects RENAME_NOREPLACE and hard links. For a closed file
+ * exclusively created by this process, publish through an exclusive output
+ * descriptor. Never replace a pathname that another process may have filled.
+ * Refuse outstanding descriptors/views: copying cannot preserve their inode. */
+static int package_move_created_copy(const char *from, const char *to, uint64_t *ns)
+{
+    int in = open(from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW), out = -1;
+    int error = in < 0 ? errno : 0;
+    struct stat source, target, current;
+    package_path *cap = package_record(from, 0);
+    if (!error && (fstat(in, &source) || !S_ISREG(source.st_mode) || !package_created_inode(from, &source))) error = EACCES;
+    DIR *fds = !error ? opendir("/proc/self/fd") : NULL;
+    if (!error && !fds) error = errno;
+    struct dirent *entry;
+    while (!error && (entry = readdir(fds))) {
+        char *end;
+        unsigned long value = strtoul(entry->d_name, &end, 10);
+        if (*end || value > INT32_MAX || (int)value == in || (int)value == cap->created_fd) continue;
+        if (!fstat((int)value, &current) && current.st_dev == source.st_dev && current.st_ino == source.st_ino) error = EBUSY;
+    }
+    if (fds) closedir(fds);
+    FILE *maps = !error ? fopen("/proc/self/maps", "r") : NULL;
+    if (!error && !maps) error = errno;
+    char line[4096];
+    while (!error && fgets(line, sizeof line, maps)) {
+        unsigned device_major, device_minor;
+        unsigned long long inode;
+        if (sscanf(line, "%*s %*s %*s %x:%x %llu", &device_major, &device_minor, &inode) == 3 &&
+            inode == source.st_ino && device_major == major(source.st_dev) && device_minor == minor(source.st_dev)) error = EBUSY;
+    }
+    if (maps) fclose(maps);
+    if (!error) { out = package_open_destination(to, O_WRONLY | O_CREAT | O_EXCL); if (out < 0) error = errno; }
+    if (!error) error = copy_fd_contents(in, out, 0);
+    if (!error) error = sync_file_data(out, ns);
+    if (!error && (fstat(out, &target) || stat(to, &current) || current.st_dev != target.st_dev || current.st_ino != target.st_ino)) error = EACCES;
+    if (!error && (stat(from, &current) || current.st_dev != source.st_dev || current.st_ino != source.st_ino)) error = EACCES;
+    if (!error && unlink(from)) error = errno;
+    if (!error) package_note_removed(from);
+    if (out >= 0) close(out);
+    if (in >= 0) close(in);
+    if (error) { errno = error; return -1; }
+    return 0;
+}
+
 static uint32_t move_file(const char *from, const char *to, int replace)
 {
     VSTAT_BEGIN(start);
     char *a = to_host(from, NULL, NULL), *b = to_host(to, NULL, NULL);
+    if ((a && refuse_download(a)) || (b && refuse_download(b))) { free(a); free(b); return 0; }
     if (!neighborhood_mutation(a, NULL) || !neighborhood_mutation(b, NULL)) { free(a); free(b); return 0; }
     /* Path resolution may yield the machine. Drain writes after it returns. */
     files_flush_all();
@@ -1870,9 +2504,26 @@ static uint32_t move_file(const char *from, const char *to, int replace)
                 log_sync_failure_once(&source_sync_failed, "rename source fsync", error);
             }
         }
-        if (rename(a, b)) void_set_last_error(void_errno_to_win32(errno));
+        /* Never replace a concurrently imported package after an absent-path
+         * check. renameat2's no-replace flag makes publication atomic. Older
+         * kernels safely refuse this operation if they lack the syscall. */
+        int renamed;
+        if (downloads_package(b)) {
+            renamed = syscall(__NR_renameat2, AT_FDCWD, a, AT_FDCWD, b, 1u);
+            if (renamed && (errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP)) {
+                /* Old kernels may lack renameat2. A hard-link publication is
+                 * also exclusive. If unlink fails, keep both names rather
+                 * than risking removal of a concurrently replaced target. */
+                if (!link(a, b)) renamed = unlink(a);
+                else if (!count) renamed = package_move_created_copy(a, b, &sync_ns);
+            }
+        } else renamed = rename(a, b);
+        if (renamed && errno == EEXIST && downloads_package(b)) package_deny(b);
+        else if (renamed) void_set_last_error(void_errno_to_win32(errno));
         else {
             ok = 1;
+            package_note_moved(a, b);
+            package_forget(a); package_forget(b);
             if (sync_move) {
                 static int directory_sync_failed;
                 int error = sync_move_directory(b, &sync_ns);
@@ -1898,7 +2549,10 @@ static uint32_t move_file(const char *from, const char *to, int replace)
                 free(f->host_path);
                 f->host_path = moved[i].path;
                 moved[i].path = NULL;
-                f->path_key = file_path_key(f->host_path);
+                f->path_key = f->direct_size >= 0 ? 0 : file_path_key(f->host_path);
+                struct stat moved_stat;
+                f->mod_readonly = downloads_package(f->host_path) &&
+                    (stat(f->host_path, &moved_stat) || !package_created_inode(f->host_path, &moved_stat));
                 if (f->writable) dircache_writer(f->host_path, 1);
             }
             void_readcache_clear();
@@ -2029,6 +2683,7 @@ static uint32_t temp_file_name(const char *dir, const char *prefix, uint32_t uni
         if (unique) return number;
         char *host = to_host(out, NULL, NULL);
         int fd = host ? open(host, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0664) : -1;
+        if (fd >= 0) package_note_created(host, fd);
         if (fd >= 0) { dircache_created(host, 0); void_readcache_changed(host); }
         free(host);
         if (fd >= 0) { close(fd); return number; }
@@ -2063,6 +2718,7 @@ typedef struct {
     int count, next;
     int wide;                  /* WIN32_FIND_DATAW (592 bytes) or A (320) */
     int extender_downloads;
+    int package_scan;
     char dir[2048];
 } find_t;
 
@@ -2110,6 +2766,7 @@ static int fill_find_data(find_t *f, const char *name, uint32_t out)
         const char *package = f->extender_downloads ? s2_extender_download_path(name) : NULL;
         if (!package || dircache_stat(package, &st)) return 0;
     }
+    if (package_prepare(host, -1, &st, NULL) && f->package_scan) return 0;
     MEM32(out) = S_ISDIR(st.st_mode) ? 0x10u : 0x20u;
     uint64_t ct = unix_to_filetime(st.st_ctim.tv_sec, st.st_ctim.tv_nsec);
     uint64_t at = unix_to_filetime(st.st_atim.tv_sec, st.st_atim.tv_nsec);
@@ -2155,6 +2812,9 @@ static uint32_t find_first_uncounted(char *pattern_path, uint32_t out, int wide)
     find_t gathered = {0}, *f = &gathered;
     f->wide = wide;
     f->extender_downloads = extender_downloads;
+    const char *relative = profile_data_relative(host_dir);
+    f->package_scan = strpbrk(pattern, "*?") && relative && !strncasecmp(relative, "Downloads", 9) &&
+        (!relative[9] || relative[9] == '/');
     snprintf(f->dir, sizeof f->dir, "%s", host_dir);
     /* "*.*" matches every name, as on Windows. Every directory but a drive
      * root lists "." and ".." there; Android's FUSE /sdcard leaves them out,
@@ -2231,7 +2891,7 @@ WINAPI_EXPORT(K32, FindFirstFileExA, 6) { return find_first(void_astr_utf8(ARG(0
 
 static uint32_t find_next(void)
 {
-    void_object *o = void_handle_get(ARG(0), VOID_OBJ_FIND);
+    void_object *o __attribute__((cleanup(release_file_operation))) = void_handle_acquire(ARG(0), VOID_OBJ_FIND);
     if (!o) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
     find_t *f = (find_t *)o->data;
     VSTAT_BEGIN(start);
@@ -2253,7 +2913,7 @@ WINAPI_EXPORT(K32, FindClose, 1)
 }
 
 /* ------------------------------------------------------------- mappings */
-typedef struct { int fd; uint64_t size; uint32_t protect; uint64_t written_key; int copy_on_write; int neighborhood; const zm_entry *zip_entry; } mapping_t;
+typedef struct { int fd; uint64_t size; uint32_t protect; uint64_t written_key; int copy_on_write; int neighborhood; int mod_readonly; int direct_read; const zm_entry *zip_entry; } mapping_t;
 
 static void mapping_destroy(void_object *o)
 {
@@ -2269,6 +2929,7 @@ WINAPI_EXPORT(K32, CreateFileMappingA, 6)
     int fd;
     uint64_t written_key = 0;
     int neighborhood = 0;
+    int direct_read = 0;
     const zm_entry *zip_entry = NULL;
     if (file == WIN_INVALID_HANDLE) {
         char path[1100];
@@ -2281,6 +2942,9 @@ WINAPI_EXPORT(K32, CreateFileMappingA, 6)
         void_object *object __attribute__((cleanup(release_file_operation))) = void_handle_acquire(file, VOID_OBJ_FILE);
         file_t *f = object ? object->data : NULL;
         if (!f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
+        if (f->mod_readonly && (protect & 0xFFu) != 0x02u && (protect & 0xFFu) != 0x20u) {
+            package_deny(f->host_path); return 0;
+        }
         if (f->zip_entry && ((protect & 0xFFu) == 0x02u || (protect & 0xFFu) == 0x08u)) {
             zip_entry = f->zip_entry;
             if (!size) size = zip_entry->size;
@@ -2297,7 +2961,9 @@ WINAPI_EXPORT(K32, CreateFileMappingA, 6)
                 written_key = f->path_key;
                 if (written_key) void_readcache_changed_key(written_key);
             }
-            fd = dup(f->fd);
+            direct_read = f->direct_size >= 0;
+            int source = direct_read ? file_direct_reader(f) : f->fd;
+            fd = source < 0 ? -1 : dup(source);
             struct stat st;
             if (fd < 0 || fstat(fd, &st)) {
                 int error = errno;
@@ -2305,6 +2971,7 @@ WINAPI_EXPORT(K32, CreateFileMappingA, 6)
                 void_set_last_error(void_errno_to_win32(error));
                 return 0;
             }
+            file_package_stat(f, &st);
             if (!size) size = (uint64_t)st.st_size;
             else if (size > (uint64_t)st.st_size) {
                 uint32_t page = protect & 0xFFu;
@@ -2321,6 +2988,8 @@ WINAPI_EXPORT(K32, CreateFileMappingA, 6)
     m->fd = fd;
     m->size = size;
     m->protect = protect;
+    m->direct_read = direct_read;
+    m->mod_readonly = file != WIN_INVALID_HANDLE && file_get(file) && file_get(file)->mod_readonly;
     m->written_key = written_key;
     m->neighborhood = neighborhood;
     m->copy_on_write = file != WIN_INVALID_HANDLE && file_get(file) && original_game_path(file_get(file)->host_path);
@@ -2347,6 +3016,25 @@ WINAPI_EXPORT(K32, MapViewOfFile, 5)
     if (offset > m->size || size > m->size - offset || size > 0x7FFF0000u || !size) { void_set_last_error(ERROR_INVALID_PARAMETER_); return 0; }
     int writable = (access & 2u) != 0 || (access & 1u) != 0;
     int shared = !(access & 1u);           /* FILE_MAP_COPY is private */
+    if (m->mod_readonly && ((access & 3u) || access == 0x000F001Fu)) {
+        void_set_last_error(ERROR_ACCESS_DENIED_); return 0;
+    }
+    if (m->direct_read) {
+        /* mmap faults still use the stale upper inode size. Materialize read
+         * or private-copy views through the verified direct descriptor. */
+        if ((offset & (GUEST_GRANULARITY - 1)) || (writable && shared)) {
+            void_set_last_error(ERROR_ACCESS_DENIED_); return 0;
+        }
+        uint32_t va = void_vm_alloc(0, (uint32_t)size, 0x3000u, 0x04u);
+        if (!va) return 0;
+        void_blocking_begin();
+        ssize_t got = package_direct_pread(m->fd, GPTR(va), (size_t)size, (off_t)offset);
+        void_blocking_end();
+        if (got != (ssize_t)size) { void_vm_unmap_file(va); void_set_last_error(30u); return 0; }
+        uint32_t old;
+        if (!writable) void_vm_protect(va, (uint32_t)size, 0x02u, &old);
+        return va;
+    }
     if (m->zip_entry) {
         const zm_entry *entry = m->zip_entry;
         if ((offset & (GUEST_GRANULARITY - 1)) || (writable && !(access & 1u))) {
@@ -2424,6 +3112,7 @@ static int stat_path(const char *path, struct stat *st, int *parent_ok)
     char *host = path ? to_host(path, &parent, NULL) : NULL;
     if (host) void_readcache_flush_path(host);
     int ok = host && !dircache_stat(host, st);
+    if (ok) package_prepare(host, -1, st, NULL);
     free(host);
     if (parent_ok) *parent_ok = parent;
     return ok;
@@ -2469,12 +3158,12 @@ static int fstat_handle(uint32_t h, struct stat *st)
     file_flush(f);
     void_readcache_flush_key(f->path_key);
     if (f->lazy) {
-        if (!dircache_stat(f->host_path, st)) return 1;
+        if (!dircache_stat(f->host_path, st)) { file_package_stat(f, st); return 1; }
         void_set_last_error(void_errno_to_win32(errno));
         return 0;
     }
-    if (f->fd >= 0 && !fstat(f->fd, st)) return 1;
-    if (f->host_path && !stat(f->host_path, st)) return 1;
+    if (f->fd >= 0 && !fstat(f->fd, st)) { file_package_stat(f, st); return 1; }
+    if (f->host_path && !stat(f->host_path, st)) { file_package_stat(f, st); return 1; }
     void_set_last_error(ERROR_INVALID_HANDLE_);
     return 0;
 }
@@ -2493,6 +3182,7 @@ WINAPI_EXPORT(K32, SetFileTime, 4)
 {
     file_t *f = file_get(ARG(0));
     if (!f) { void_set_last_error(ERROR_INVALID_HANDLE_); return 0; }
+    if (f->mod_readonly) { package_deny(f->host_path); return 0; }
     file_flush(f);
     void_readcache_flush_key(f->path_key);
     if ((f->fd >= 0 || f->lazy) && (ARG(2) || ARG(3))) {
@@ -2548,6 +3238,7 @@ static uint32_t copy_file_uncounted(const char *from, const char *to, int fail_i
     char *a = from ? to_host(from, NULL, NULL) : NULL, *b = to ? to_host(to, NULL, NULL) : NULL;
     uint32_t r = 0;
     if (!a || !b) { void_set_last_error(ERROR_PATH_NOT_FOUND_); goto done; }
+    if (refuse_download(b)) goto done;
     if (original_game_object(b)) { if (refuse_game_path(b)) goto done; }
     else if (original_game_path(b)) log_game_path_once(b, 0);
     struct stat existing;
@@ -2556,7 +3247,35 @@ static uint32_t copy_file_uncounted(const char *from, const char *to, int fail_i
     void_readcache_flush_path(a);
     void_readcache_flush_path(b);
     const zm_entry *archived = s2_zip_find(a);
-    if (archived && stat(a, &existing)) {
+    if (archived && downloads_package(b) && stat(a, &existing)) {
+        int out = package_open_destination(b, O_WRONLY | O_CREAT | (fail_if_exists ? O_EXCL : O_TRUNC));
+        if (out < 0) { void_set_last_error(void_errno_to_win32(errno)); goto done; }
+        unsigned char bytes[65536];
+        uint64_t offset = 0;
+        int error = 0;
+        void_blocking_begin();
+        while (offset < archived->size) {
+            size_t count = archived->size - offset < sizeof bytes ? (size_t)(archived->size - offset) : sizeof bytes;
+            long long got = s2_zip_read(archived, bytes, count, offset);
+            if (got != (long long)count) { error = EIO; break; }
+            size_t written = 0;
+            while (written < count) {
+                ssize_t n = write(out, bytes + written, count - written);
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) { error = n < 0 ? errno : EIO; break; }
+                written += (size_t)n;
+            }
+            if (error) break;
+            offset += count;
+        }
+        close(out);
+        void_blocking_end();
+        dircache_created(b, 0); void_readcache_changed(b);
+        r = !error;
+        if (error) void_set_last_error(void_errno_to_win32(error));
+        goto done;
+    }
+    if (archived && !downloads_package(b) && stat(a, &existing)) {
         int saving = neighborhood_path(b) || (path_below(b, data_root) && neighborhood_scratch(b));
         if (saving) ++neighborhood_inflight;
         void_blocking_begin();
@@ -2565,20 +3284,32 @@ static uint32_t copy_file_uncounted(const char *from, const char *to, int fail_i
         void_blocking_end();
         if (saving) { --neighborhood_inflight; neighborhood_saved = 0; }
         r = copied == 0;
-        if (r) { dircache_created(b, 0); void_readcache_changed(b); }
+        if (r) { package_forget(b); dircache_created(b, 0); void_readcache_changed(b); }
         else void_set_last_error(void_errno_to_win32(error));
         goto done;
     }
     int in = open(a, O_RDONLY);
     if (in < 0) { void_set_last_error(void_errno_to_win32(errno)); goto done; }
-    int out = open(b, O_WRONLY | O_CREAT | O_TRUNC, 0664);
+    off_t direct_size;
+    package_prepare(a, in, NULL, &direct_size);
+    int direct = direct_size >= 0;
+    if (direct) {
+        char descriptor[64];
+        snprintf(descriptor, sizeof descriptor, "/proc/self/fd/%d", in);
+        int bypass = open(descriptor, O_RDONLY | O_CLOEXEC | O_DIRECT);
+        int error = errno;
+        close(in);
+        if (bypass < 0) { void_set_last_error(void_errno_to_win32(error)); goto done; }
+        in = bypass;
+    }
+    int out = package_open_destination(b, O_WRONLY | O_CREAT | (fail_if_exists ? O_EXCL : O_TRUNC));
     if (out < 0) { close(in); void_set_last_error(void_errno_to_win32(errno)); goto done; }
-    char buf[1 << 16];
-    ssize_t n;
-    r = 1;
-    while ((n = read(in, buf, sizeof buf)) > 0) if (write(out, buf, (size_t)n) != n) { r = 0; break; }
+    file_package_truncated(b, out);
+    int error = copy_fd_contents(in, out, direct);
     close(in);
     close(out);
+    r = !error;
+    if (error) void_set_last_error(void_errno_to_win32(error));
     dircache_created(b, 0);
     void_readcache_changed(b);
     VLOG("[void] CopyFile(%s -> %s) = %u", from, to, r);

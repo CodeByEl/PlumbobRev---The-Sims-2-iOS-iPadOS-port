@@ -60,6 +60,11 @@ static uint32_t touch_cas_grid_proc(uint32_t p,uint32_t w){(void)p;(void)w;retur
 static int touch_grid_proc(uint32_t p){(void)p;return 0;}
 static int touch_grid_apply(uint32_t p,uint32_t w,int a){(void)p;(void)w;(void)a;return 0;}
 static int touch_cas_grid_apply(uint32_t p,uint32_t w,int a,unsigned c,uint64_t s,unsigned e){(void)p;(void)w;(void)a;(void)c;(void)s;(void)e;return 0;}
+
+uint32_t s2_reward_thumbnail(uint32_t w,uint32_t m){(void)w;(void)m;return 0;}
+int s2_reward_info(uint32_t t,uint32_t m){(void)t;(void)m;return 0;}
+void s2_reward_track(uint32_t t){(void)t;}
+
 static int s2_catalog_info(uint32_t p){(void)p;return 0;}
 '''
 CHECK = r'''

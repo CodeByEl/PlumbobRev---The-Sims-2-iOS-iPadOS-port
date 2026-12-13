@@ -211,39 +211,36 @@ static int cas_horplus_enabled(int cs)
     return cs;
 }
 
-/* The widest authored CS CAS panel (hair) ends near x=1480 on the
- * 2400x1080 target (scaled by height). Center the free area to its right; the layout helper's
- * left/right interval describes the moved-pane layout, not this default. */
-static void cs_cas_shift(uint32_t slot)
+/* Castaway's CAS panes scale with the height and stay at their authored
+ * distance from the LEFT edge, but Hor+ widens the scene around the screen
+ * centre, which puts the Sim behind them. Move the authored 4:3 frame to the
+ * left edge too: it spans k of the width, so its offset is (1-k) in NDC.
+ * Only the on-screen view: head/hair/clothes thumbnails keep their framing. */
+static void cs_cas_shift(uint32_t viewer, uint32_t slot, uint32_t aspect_off, float k)
 {
     static unsigned notes;
-    if (!s2_cas_view_editor(1) || !void_vm_readable(slot+0x74,64) ||
+    if (!s2_cas_view_editor(1) || !(k > .2f && k < 1.f) ||
+        !void_vm_readable(viewer+aspect_off,12) || !void_vm_readable(slot+0x74,64) ||
         !void_vm_writable(slot+0x74,64)) return;
-    float fraction; int width,height;
-    if (!s2_cas_view_center(1,&fraction,&width,&height) ||
-        !(fraction>0.55f && fraction<0.95f)) {
-        int physical_w,physical_h;
-        s2_physical_size(&physical_w,&physical_h);
-        if (physical_w<=0 || physical_h<=0) return;
-        /* Original panes scale with the height: the widest ends at 1480 px
-         * of a 1080 px tall view. Keep the framing when the free area is small. */
-        float pane_right=1480.f/1080.f*(float)physical_h;
-        if ((float)physical_w-pane_right < .3f*(float)physical_w) return;
-        fraction=(pane_right+(float)physical_w)/(2.f*(float)physical_w);
-    }
-    float aim=-0.16f; /* authored Sim centre: ~1010px / 2400, Hor+ screenshot */
-    float delta=(2.f*fraction-1.f)-aim;
-    if (!isfinite(delta)) return;
-    if (delta>0.8f) delta=0.8f;
-    if (delta< -0.8f) delta=-0.8f;
+    int physical_w,physical_h;
+    s2_physical_size(&physical_w,&physical_h);
+    uint32_t vw=MEM32(viewer+aspect_off+4),vh=MEM32(viewer+aspect_off+8);
+    if (physical_w<=0 || physical_h<=0 || !vw || !vh || vw>16384 || vh>16384) return;
+    float view=(float)vw/(float)vh,screen=(float)physical_w/(float)physical_h;
+    int onscreen=fabsf(view/screen-1.f)<.02f && vh*3u>=(uint32_t)physical_h;
+    float delta=onscreen ? k-1.f : 0.f;
+    if (notes++<12) void_log("[cas-shift] cs view=%ux%u screen=%dx%d k=%.3f delta=%.3f",
+                             vw,vh,physical_w,physical_h,k,delta);
+    if (!onscreen) return;
     for (unsigned i=0;i<4;++i) {
         float x=bits_to_f(MEM32(slot+0x74+4*i));
         float w=bits_to_f(MEM32(slot+0x74+4*(12+i)));
         if (!isfinite(x) || !isfinite(w)) return;
         MEM32(slot+0x74+4*i)=f_to_bits(x+delta*w);
     }
-    if (notes++<8) void_log("[cas-shift] cs fraction=%.3f delta=%.3f",fraction,delta);
 }
+
+void s2_camera_hud_projection(uint32_t viewer, uint32_t slot, unsigned aspect_off);
 
 static void call_hor_plus(void (*lifted)(void), uint32_t aspect_off, const char *game, int cas)
 {
@@ -261,9 +258,10 @@ static void call_hor_plus(void (*lifted)(void), uint32_t aspect_off, const char 
     lifted();
     if (apply && void_vm_writable(slot + 0x3C, 4)) MEM32(slot + 0x3C) = orig;
     if (slot) {
+        if (!cas) s2_camera_hud_projection(viewer,slot,aspect_off);
         cas_center(viewer,slot,aspect_off,game);
 #ifdef VOID_HAS_CASTAWAY
-        if (aspect_off==0xF8 && cas && cas_horplus_enabled(1)) cs_cas_shift(slot);
+        if (apply && aspect_off==0xF8 && cas) cs_cas_shift(viewer,slot,aspect_off,k);
 #endif
     }
 }

@@ -23,6 +23,11 @@ def main():
         assert struct.unpack_from('<I', image, address - image_base)[0] == target, hex(address)
     prelude = r'''
 typedef unsigned int uint32_t;
+typedef unsigned long long uint64_t;
+typedef long long int64_t;
+typedef int int32_t;
+static int adaptive_ui=1;
+#define NULL ((void *)0)
 typedef unsigned long long size_t;
 #define atomic_store(p,v) __c11_atomic_store(p,v,5)
 #define S2_TOUCH_MODAL 1
@@ -47,6 +52,18 @@ static int ui_fit_linger;
 static unsigned long long ui_fit_linger_ns,ui_fit_linger_until,fake_ns;
 static unsigned long long void_monotonic_ns(void){return fake_ns;}
 static void void_log(const char *fmt,...){(void)fmt;}
+/* Layout execution is covered by check_adaptive_ui; modal fixtures retain factor 1. */
+static unsigned ui_layout_pending,ui_pie_depth;
+static double ui_applied_factor=1;
+static double ui_desired_factor(void){return 1;}
+static void ui_sync_chooser(void){}
+static void ui_chooser_background_layout(void){}
+static void s2_touch_reset_cas_pan(void){}
+static void ui_reposition_card(uint32_t m,uint32_t r){(void)m;(void)r;}
+static uint32_t ui_fit_loading_screen,touch_modal_window;
+static unsigned modal_messages;
+static unsigned void_begin_modal_messages(void){return modal_messages++;}
+static void void_end_modal_messages(unsigned previous){if(modal_messages!=previous+1)__builtin_trap();modal_messages=previous;}
 static uint32_t ui_fit_option,ui_fit_cas,ui_fit_chooser,ui_fit_loading,ui_fit_town_loading,ui_fit_lot_loading,ui_fit_lot_info;
 static _Atomic unsigned touch_context;
 static uint32_t g_ecx,g_esp,g_eax,owner;
@@ -72,8 +89,8 @@ static void sub_A0972F48_lifted(void);
 '''
     actual = '\n'.join(function(source, signature) for signature in [
         'static void touch_publish(', 'void s2_game_resolution(', 'static void ui_fit(',
-        'void s2_fit_tick(', 'static const char *fit_owner_name(', 'static void ui_owner_fit(', 'static int ui_modal_gen(', 'static int ui_story_window(', 'static int ui_modal_fits(',
-        'void sub_A0972F48(void)'])
+        'void s2_fit_tick(', 'static const char *fit_owner_name(', 'static void ui_owner_fit(uint32_t *owner, uint32_t self, int open)\n{', 'static int ui_modal_gen(', 'static int ui_story_window(', 'static int ui_modal_fits(',
+        'static int ui_measure_modal(', 'void sub_A0972F48(void)'])
     actual += (ROOT / 'tools/fixtures/modal-fit-v26.c').read_text()
     checks = r'''
 #define REQUIRE(c) do{if(!(c))return __LINE__;}while(0)
@@ -114,7 +131,7 @@ static void setup(int scale){
  ui_fit_depth=ui_fit_height_depth=touch_modal_depth=touch_mode_flags=touch_input_flags=0;
  ui_fit_option=ui_fit_cas=ui_fit_chooser=ui_fit_loading=ui_fit_town_loading=ui_fit_lot_loading=ui_fit_lot_info=0;
  requests=calls=nest=want_depth=failed=registry_calls=change_scale=0;registry_bits=3;touch_context=0;owner=0x1000;
- nested_scale=nested_width=nested_height=0;expect_width=1300;expect_height=600;during_owner=0;
+ nested_scale=nested_width=nested_height=0;expect_width=2340;expect_height=1080;during_owner=0;
  g_eax=0xCAFEBABEu;g_ecx=owner;g_esp=0xF000;MEM32(g_esp+4)=0x3000;
  MEM32(owner)=0xA0E5B240u;MEM32(0xA0E5B298u)=0xA09737BFu;
  MEM32(0xA0E544C4u)=0xA01DFF70u;MEM32(0xA0E544C8u)=0xA0932FF7u;
@@ -124,7 +141,7 @@ static void setup(int scale){
  MEM32(0x4058)=0x2000;MEM32(0x30E8)=0x0007E107u;
  s2_game_resolution(&input_w,&input_h);rect(0x2000,0,0,input_w,input_h);
  /* Actual v27 RunModal ENTRY: Gen, same owner, parent0, local==global222,125,595,357. */
- rect(0x3000,222,125,595,357);rect(0x4000,0,0,1600,800);
+ rect(0x3000,222,125,595,357);rect(0x4000,0,0,3200,1600);
 }
 __declspec(dllexport) unsigned check(void){
  /* The story remains attached after its modal closes. Never retain a fit owner. */
@@ -132,7 +149,7 @@ __declspec(dllexport) unsigned check(void){
   setup(300);MEM32(0x30A0)=0x6000;MEM32(0x6000)=0x6100;MEM32(0x6100)=0x6000;
   MEM32(0x6108)=0x6200;MEM32(0x6200)=kind?0xA0DE1564u:0xA0DE145Cu;MEM32(0x6210)=0x3000;
   REQUIRE(ui_story_window(owner,0x3000));want_depth=1;sub_A0972F48();
-  REQUIRE(!failed&&!requests&&!ui_fit_depth&&!ui_fit_height_depth&&input_h==600);
+  REQUIRE(!failed&&!requests&&!ui_fit_depth&&!ui_fit_height_depth&&input_h==1080);
   REQUIRE(ui_story_window(owner,0x3000));
   MEM32(0x6210)=0x4000;REQUIRE(!ui_story_window(owner,0x3000));
   MEM32(0x6210)=0x3000;MEM32(0x6200)=0xA0DE1458u;REQUIRE(!ui_story_window(owner,0x3000));
@@ -165,13 +182,13 @@ __declspec(dllexport) unsigned check(void){
    case 10:MEM32(0x3024)=0xFFFFFFFFu;break;
    case 11:MEM32(0x3028)=0xFFFFFFFFu;break;
    case 12:MEM32(0x302C)=MEM32(0x3024);break;
-   case 13:MEM32(0x302C)=1301;break;
-   case 14:MEM32(0x3030)=601;break;
+   case 13:MEM32(0x302C)=2341;break;
+   case 14:MEM32(0x3030)=1081;break;
    case 15:input_w=500;break;
    case 16:MEM32(0x202C)=500;break;
    case 17:registry_bits=2;break;
    case 18:MEM32(0x3058)=0x3000;break;
-   case 19:ui_scale=300;MEM32(0x3030)=601;break;
+   case 19:ui_scale=300;MEM32(0x3030)=1081;break;
    case 20:phys_w=1000;break;
    case 21:input_h=300;break;
    case 22:MEM32(0x2030)=300;break;
@@ -217,30 +234,30 @@ __declspec(dllexport) unsigned check(void){
  }
  /* Explicit user changes may resize once; opening or closing a panel may not. */
  setup(200);rect(0x3000,0,0,900,500);change_scale=300;
- sub_A0972F48();REQUIRE(!failed&&requests==1&&ui_scale==300&&input_w==1300&&input_h==600);
+ sub_A0972F48();REQUIRE(!failed&&requests==1&&ui_scale==300&&input_w==2340&&input_h==1080);
  REQUIRE(!ui_fit_depth&&!ui_fit_height_depth&&!touch_context&&!ui_modal_floor_right&&!ui_modal_floor_bottom);
  setup(200);rect(0x3000,0,0,900,500);change_scale=100;expect_width=2340;expect_height=1080;
  sub_A0972F48();REQUIRE(!failed&&requests==1&&ui_scale==100&&input_w==2340&&input_h==1080);
  for(unsigned i=0;i<sizeof owners/sizeof owners[0];++i){
   setup(200);rect(0x3000,0,0,900,500);during_owner=owners[i];change_scale=300;
-  sub_A0972F48();REQUIRE(!failed&&requests==1&&input_w==1300&&input_h==600&&ui_scale==300&&!ui_fit_depth&&!ui_fit_height_depth&&!touch_context);
+  sub_A0972F48();REQUIRE(!failed&&requests==1&&input_w==2340&&input_h==1080&&ui_scale==300&&!ui_fit_depth&&!ui_fit_height_depth&&!touch_context);
  }
  /* The old linger/owner state cannot change the stable minimum at low render resolution. */
  for(unsigned i=0;i<sizeof owners/sizeof owners[0];++i){
   setup(300);render_scale=33;ui_fit_linger_ns=400;
-  ui_owner_fit(owners[i],0x6000,1);REQUIRE(!requests&&input_w==1300&&input_h==600);
+  ui_owner_fit(owners[i],0x6000,1);REQUIRE(!requests&&input_w==2340&&input_h==1080);
   ui_owner_fit(owners[i],0x6000,0);REQUIRE(!requests&&ui_fit_linger==2&&!ui_fit_depth);
   fake_ns+=399;s2_fit_tick();REQUIRE(!requests&&ui_fit_linger==2);
   want_depth=1;sub_A0972F48();want_depth=0;
-  REQUIRE(!failed&&!requests&&calls==1&&registry_calls==0&&input_w==1300&&input_h==600);
+  REQUIRE(!failed&&!requests&&calls==1&&registry_calls==0&&input_w==2340&&input_h==1080);
   ui_owner_fit(owners[(i+1)%7],0x6100,1);REQUIRE(!requests&&!ui_fit_linger&&ui_fit_depth==1);
   ui_owner_fit(owners[(i+1)%7],0x6100,0);
-  fake_ns+=400;s2_fit_tick();REQUIRE(!requests&&!ui_fit_linger&&input_w==1300&&input_h==600);
+  fake_ns+=400;s2_fit_tick();REQUIRE(!requests&&!ui_fit_linger&&input_w==2340&&input_h==1080);
   REQUIRE(!ui_fit_depth&&!ui_fit_height_depth&&!touch_context);
   render_scale=100;
  }
  setup(300);ui_fit_linger_ns=400;ui_fit(1,0);ui_fit(0,0);fake_ns+=400;s2_fit_tick();
- REQUIRE(!requests&&input_w==1300&&input_h==600&&!ui_fit_linger);
+ REQUIRE(!requests&&input_w==2340&&input_h==1080&&!ui_fit_linger);
  return 0;
 }
 '''
@@ -255,7 +272,7 @@ __declspec(dllexport) unsigned check(void){
         loaded = ctypes.CDLL(str(dll))
         try:
             result = loaded.check()
-            assert result == 0, ('C line', result)
+            assert result == 0, ('C line', result, c.read_text().splitlines()[result-1])
         finally:
             ctypes.windll.kernel32.FreeLibrary.argtypes = [ctypes.c_void_p]
             ctypes.windll.kernel32.FreeLibrary(loaded._handle)

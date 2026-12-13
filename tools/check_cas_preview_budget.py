@@ -122,9 +122,11 @@ HOST = r"""
 static uint32_t mem[16384], g_ecx, g_eax, g_edi, g_ebx, g_esi, g_esp;
 static uint32_t *word(uint32_t address) { return &mem[address / 4]; }
 #define MEM32(a) (*word(a))
+#define MEM8(a) (*(uint8_t *)word(a))
 static int main_thread = 1;
 static int void_is_main_guest_thread(void) { return main_thread; }
 static int void_vm_readable(uint32_t a, uint32_t n) { return a && (uint64_t)a + n <= sizeof mem; }
+static int void_vm_writable(uint32_t a, uint32_t n) { return a && (uint64_t)a + n <= sizeof mem; }
 typedef struct { uint32_t eax, ecx, esp; } void_regs;
 static void void_regs_save(void_regs *r) { *r = (void_regs){g_eax, g_ecx, g_esp}; }
 static void void_regs_load(const void_regs *r) { g_eax = r->eax; g_ecx = r->ecx; g_esp = r->esp; }
@@ -137,6 +139,7 @@ static void (*void_resolve(uint32_t va))(void) { (void)va; return 0; }
 void sub_A07444D5(void) {}
 void sub_A05D8ED0_lifted(void) {}
 void sub_A05DBD1C_lifted(void) {}
+void sub_A072A65B_lifted(void) {}
 
 static int expensive, preamble, rejects, reenter;
 static int kinds[16], kind_n, kind_i;

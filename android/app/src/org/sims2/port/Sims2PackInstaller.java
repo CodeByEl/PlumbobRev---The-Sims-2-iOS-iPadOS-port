@@ -120,7 +120,8 @@ final class Sims2PackInstaller {
             record(log, "[sims2pack] " + pack.getName() + " offset base=" + (relative ? "relative" : "absolute"));
             for (Entry entry : entries) {
                 long position = checkedPosition(relative ? payloadStart : 0, entry.offset, entry.length, fileSize);
-                if (!startsWithDbpf(input, position, entry.length))
+                /* Port GameData entries may carry the non-DBPF files of a pack folder (txt, ini, png). */
+                if (!gameData(entry) && !startsWithDbpf(input, position, entry.length))
                     throw new IOException("payload is not DBPF or is out of bounds: " + entry.name);
                 entry.position = position;
             }
@@ -183,6 +184,14 @@ final class Sims2PackInstaller {
         record(log, "[sims2pack] Type " + entry.type + " -> " + destination.getName());
         if (requested.isFile() && samePayload(requested, input, entry.position, entry.length)) return;
         File output = unique(requested);
+        if (gameData(entry)) {
+            /* Replace the game file in place; keep the first original once so the mod can be undone. */
+            output = requested;
+            File original = new File(requested.getPath() + ".sims2pack-orig");
+            if (requested.exists() && !original.exists() && !requested.renameTo(original))
+                throw new IOException("cannot keep original " + requested);
+            if (requested.exists() && !requested.delete()) throw new IOException("cannot replace " + requested);
+        }
         CRC32 crc = new CRC32();
         byte[] buffer = new byte[BUFFER_SIZE];
         long left = entry.length;
@@ -224,8 +233,11 @@ final class Sims2PackInstaller {
 
     private static File outputFile(File profile, Entry entry, RandomAccessFile input) throws IOException {
         String key = entry.type.trim().toLowerCase(Locale.ROOT);
+        if (gameData(entry)) return gameDataFile(profile, entry.name);
         String directory, name = safeBasename(entry.name);
-        if (key.contains("lot")) {
+        if (key.equals("collection")) {
+            directory = "Collections"; name = replaceExtension(name, ".package");
+        } else if (key.contains("lot")) {
             directory = "LotCatalog";
             CRC32 id = new CRC32(); byte[] b = new byte[BUFFER_SIZE]; long left = entry.length;
             input.seek(entry.position);
@@ -240,6 +252,29 @@ final class Sims2PackInstaller {
             name = replaceExtension(name, ".package");
         }
         return new File(new File(profile, "Documents/EA Games/The Sims 2 Legacy/" + directory), name);
+    }
+
+    /* Port extension: Type GameData, Name = path below the game root, e.g.
+     * EP1/TSData/Res/Sound/CollegeRock.package or SP8/TSData/Res/Catalog/... .
+     * The game root is <Sims2>/game next to the profile; a real file there
+     * overrides the same path in an imported game ZIP (files.c). */
+    private static boolean gameData(Entry entry) {
+        return entry.type.trim().equalsIgnoreCase("GameData");
+    }
+
+    private static File gameDataFile(File profile, String name) throws IOException {
+        if (name.indexOf('\0') >= 0 || name.indexOf(':') >= 0) throw new IOException("unsafe game path " + name);
+        String normalized = name.replace('\\', '/');
+        if (normalized.startsWith("/")) throw new IOException("absolute game path " + name);
+        String[] parts = normalized.split("/");
+        if (parts.length < 3 || !parts[0].matches("(?i)Base|EP[1-9]|SP[1-9]") || !parts[1].equalsIgnoreCase("TSData"))
+            throw new IOException("game path outside a pack TSData folder: " + name);
+        for (String part : parts)
+            if (part.isEmpty() || part.equals(".") || part.equals("..") || !part.trim().equals(part))
+                throw new IOException("unsafe game path " + name);
+        File parent = profile.getAbsoluteFile().getParentFile();
+        if (parent == null) throw new IOException("no game root for " + profile);
+        return new File(new File(parent, "game"), normalized);
     }
 
     private static String replaceExtension(String name, String extension) {

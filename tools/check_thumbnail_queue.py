@@ -16,10 +16,12 @@ static uint32_t *word(uint32_t address) {
  return &mem[address/4];
 }
 #define MEM32(a) (*word(a))
+#define MEM8(a) (*((uint8_t *)word((a)&~3u)+((a)&3u)))
 static int main_thread=1, refs, draws, clears, cancels, reentry, synchronous;
 static uint32_t last_key;
 static int void_is_main_guest_thread(void) { return main_thread; }
 static int void_vm_readable(uint32_t a,uint32_t n) {return a && (uint64_t)a+n<=sizeof mem;}
+static int void_vm_writable(uint32_t a,uint32_t n){return void_vm_readable(a,n);}
 typedef struct { uint32_t eax,ecx,esp; } void_regs;
 static void void_regs_save(void_regs *r) {*r=(void_regs){g_eax,g_ecx,g_esp};}
 static void void_regs_load(const void_regs *r) {g_eax=r->eax;g_ecx=r->ecx;g_esp=r->esp;}
@@ -45,6 +47,7 @@ void sub_A07444D5(void) { ++synchronous;g_esp+=4; }
 void sub_A05D8ED0_lifted(void) { ++cancels;g_esp+=12; }
 void sub_A05DBD1C_lifted(void) { ++cancels;g_esp+=12; }
 void sub_A07588F7_lifted(void) {}
+void sub_A072A65B_lifted(void) {assert(!"unexpected CAS preview in neighborhood fixture");}
 """
 
 CASES = r"""
@@ -52,7 +55,7 @@ int main(void)
 {
  uint32_t family=0x140,lot=0x240,bitmap=0x300;
  MEM32(family)=0xA0DDB040u;MEM32(lot)=0xA0DDB444u;
- MEM32(family+12)=MEM32(lot+12)=0x500;
+ MEM32(family+12)=MEM32(lot+12)=0x500;MEM32(0x500+0xE8)=1;
  MEM32(family+20)=MEM32(lot+20)=bitmap;
  MEM32(bitmap)=0xA0E54460u;MEM32(0x600+16)=5;
  MEM32(0x400+24)=14;g_esi=0x400;g_edi=family;g_ebx=lot;
@@ -64,24 +67,24 @@ int main(void)
  s2_defer_family_preview();assert(refs==1&&job_count==1);
  MEM32(family+4)=16;s2_defer_family_preview();assert(refs==1&&job_count==1);
  s2_defer_lot_preview();assert(refs==2&&job_count==2&&g_esp==140);
- s2_preview_frame_submitted();s2_preview_tick();s2_preview_tick();
- assert(draws==1&&last_key==16&&refs==1&&job_count==1);
- reentry=1;s2_preview_frame_submitted();s2_preview_tick();assert(draws==2&&!refs&&!job_count);
+ reentry=1;s2_preview_frame_submitted();s2_preview_tick();s2_preview_tick();
+ assert(draws==1&&last_key==0&&refs==1&&job_count==1); /* stored lot loads before cold family */
+ reentry=1;s2_preview_frame_submitted();s2_preview_tick();assert(draws==2&&last_key==16&&!refs&&!job_count);
  s2_defer_lot_preview();g_ecx=lot-8;sub_A05DBD1C();
  s2_preview_frame_submitted();s2_preview_tick();assert(draws==2&&!refs&&!job_count&&cancels==1);
  s2_defer_family_preview();MEM32(family+4)=80;s2_preview_frame_submitted();s2_preview_tick();
  assert(draws==2&&!refs&&!job_count);
  main_thread=0;s2_defer_family_preview();s2_defer_lot_preview();
  assert(synchronous==2&&refs==0&&job_count==0);
- assert(clears==0);
+ assert(clears==3); /* new/reused slots clear; same binding coalesces */
 
  main_thread=1;synchronous=0;draws=0;cancels=0;
  for (uint32_t i=0;i<70;++i) {
   uint32_t owner=0x1000+i*48;
-  MEM32(owner)=0xA0DDB040u;MEM32(owner+12)=1;MEM32(owner+20)=bitmap;MEM32(owner+4)=100+i;
+  MEM32(owner)=0xA0DDB040u;MEM32(owner+12)=0x500;MEM32(owner+20)=bitmap;MEM32(owner+4)=100+i;
   g_edi=owner;s2_defer_family_preview();
  }
- assert(job_count==70&&refs==70&&synchronous==0&&clears==0&&job_cap>=70);
+ assert(job_count==70&&refs==70&&synchronous==0&&clears==73&&job_cap>=70);
  for (int i=0;i<70;++i) {
   unsigned left=job_count;
   s2_preview_frame_submitted();s2_preview_tick();s2_preview_tick();
@@ -99,7 +102,7 @@ int main(void)
  assert(draws==70&&!refs&&!job_count&&cancels==1);
 
  g_edi=a;MEM32(a+4)=3;s2_defer_family_preview();
- assert(refs==1&&job_count==1&&clears==0);
+ assert(refs==1&&job_count==1&&clears==76);
  uint32_t frame=submitted_frame;
  main_thread=0;s2_preview_frame_submitted();s2_preview_tick();
  assert(submitted_frame==frame&&job_count==1&&draws==70&&refs==1);

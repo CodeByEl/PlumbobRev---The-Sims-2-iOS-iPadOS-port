@@ -362,6 +362,16 @@ static void trace_draw(s2r_device *d, const s2r_draw *dr)
         s->viewport[3], (unsigned)d->dev->ui_draw, d->dev->ui_scale,
         s->tss[0][1], s->tss[0][2], s->tss[0][3], s->tss[0][4], s->tss[0][5], s->tss[0][6], s->tss[1][1],
         s->rs[27], s->rs[171], s->rs[19], s->rs[20], s->rs[7], s->rs[14], s->rs[23], s->rs[22], dr->fog, dr->alpha_func);
+    /* Edge/seam diagnostics: keep guest scissors, depth bias and addressing in
+     * the same trace as the draw. These distinguish a clipped post-process
+     * quad from a terrain texture boundary without changing rasterization. */
+    float bias, slope;
+    memcpy(&bias, &s->rs[195], sizeof bias);
+    memcpy(&slope, &s->rs[175], sizeof slope);
+    S2R_LOG("  raster draw %u scissor %u %u,%u %ux%u depthbias %.9g slope %.9g | target logical %ux%u scale %.6f",
+        d->frame_draws, s->rs[174], s->scissor[0], s->scissor[1], s->scissor[2], s->scissor[3],
+        bias, slope, c[0].img ? c[0].img->d3d_width : 0, c[0].img ? c[0].img->d3d_height : 0,
+        c[0].img ? c[0].img->scale : 1.0f);
     S2R_LOG("  targets c0=%p:%ux%u c1=%p:%ux%u c2=%p:%ux%u c3=%p:%ux%u depth=%p:%ux%u",
         (void *)c[0].img, c[0].img ? c[0].img->width : 0, c[0].img ? c[0].img->height : 0,
         (void *)c[1].img, c[1].img ? c[1].img->width : 0, c[1].img ? c[1].img->height : 0,
@@ -371,9 +381,9 @@ static void trace_draw(s2r_device *d, const s2r_draw *dr)
     for (uint32_t i = 0; i < 8; ++i) {
         d3d_texture *t = (d3d_texture *)s->textures[i];
         s2r_image *img = t ? s2r_texture_image(t) : NULL;
-        if (t) S2R_LOG("  sampler %u: img=%p %ux%u fmt %u (%s) levels %u lod %u kind %d rt %d filter mag/min/mip %u/%u/%u aniso %u", i, (void *)img, img ? img->width : t->width, img ? img->height : t->height, t->format,
+        if (t) S2R_LOG("  sampler %u: img=%p %ux%u fmt %u (%s) levels %u lod %u kind %d rt %d filter mag/min/mip %u/%u/%u aniso %u address %u/%u/%u border %08X", i, (void *)img, img ? img->width : t->width, img ? img->height : t->height, t->format,
             img ? s2r_gpu_name(img->gpu) : "no storage", t->levels, t->gl_lod, img ? img->kind : -1, img ? img->render_target : 0,
-            s->ss[i][5], s->ss[i][6], s->ss[i][7], s->ss[i][10]);
+            s->ss[i][5], s->ss[i][6], s->ss[i][7], s->ss[i][10], s->ss[i][1], s->ss[i][2], s->ss[i][3], s->ss[i][4]);
     }
     /* One traced frame only (debug.s2.trace). Cascade matches d3d_ff_stage_enabled. */
     {

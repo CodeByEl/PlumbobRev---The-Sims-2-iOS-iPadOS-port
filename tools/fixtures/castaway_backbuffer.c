@@ -72,6 +72,9 @@ static void s2_ui_device_reset(int dimensions_only) { assert(dimensions_only==0|
 static uint32_t d3d_swapchain_create(d3d_device *d) { assert(d==g_d3d_device); return 101; }
 static void device_destroy(void *obj) { (void)obj; }
 
+/* Presentation retention is outside the allocation/Reset fixture. */
+static struct { d3d_device *device; uint64_t deadline; unsigned skipped,candidate,content; } scene_start;
+static void scene_present_reset(void){}
 /* INSERT PRODUCTION FUNCTIONS */
 
 static void release_device(void) {
@@ -101,10 +104,10 @@ static void exercise(uint32_t requested_w,uint32_t requested_h,int expected_w,in
     assert(d3d_device_create(9,7,0,64,&guest)==D3D_OK&&guest==100);
     check_surfaces(expected_w,expected_h);
     assert(strstr(diagnostic,"CreateDevice requested="));
-    if(expected_w==1334) {
-        assert(strstr(diagnostic,"effective=1334x600 root-target=1334x600 input=1334x600"));
+    if(expected_w==2400) {
+        assert(strstr(diagnostic,"effective=2400x1080 root-target=2400x1080 input=2400x1080"));
         assert(strstr(diagnostic,"screen=2400x1080 present=(0,0,2400,1080)"));
-        if(render_scale==100) assert(strstr(diagnostic,"stored=2400x1079"));
+        if(render_scale==100) assert(strstr(diagnostic,"stored=2400x1080"));
         if(render_scale==33) assert(strstr(diagnostic,"stored=792x356"));
     }
     /* A later Reset can request the stock size again; correct it and its guest copy. */
@@ -122,24 +125,24 @@ int main(void) {
     (void)s2_is_castaway;
     s2_game_resolution(&fixture_input_w,&fixture_input_h);
 #ifdef VOID_HAS_CASTAWAY
-    assert(fixture_input_w==1334&&fixture_input_h==600);
+    assert(fixture_input_w==2400&&fixture_input_h==1080);
     /* No userProps.xml: guest defaults to 800x600 (observed boot trace). */
     char *text=read_text(FRESH_PROPS,NULL); assert(!text);
-    exercise(800,600,1334,600);
+    exercise(800,600,2400,1080);
     /* Existing properties: execute the same production override as settings_init. */
     text=read_text(EXISTING_PROPS,NULL); assert(text);
-    text=xml_set(text,"AnyString","activeDeviceDisplayMode","0x0b8bea18","1334x600x32x60");
+    text=xml_set(text,"AnyString","activeDeviceDisplayMode","0x0b8bea18","2400x1080x32x60");
     int w,h;
     assert(sscanf(xml_property_value(text,"activeDeviceDisplayMode"),"%dx%d",&w,&h)==2);
     assert(strstr(text,"keepMe")&&w==fixture_input_w&&h==fixture_input_h); free(text);
-    exercise((uint32_t)w,(uint32_t)h,1334,600);
+    exercise((uint32_t)w,(uint32_t)h,2400,1080);
     /* Missing display entry is inserted by the existing override too. */
     text=_strdup("<cGZPropertySetString></cGZPropertySetString>"); assert(text);
-    text=xml_set(text,"AnyString","activeDeviceDisplayMode","0x0b8bea18","1334x600x32x60");
-    assert(strstr(text,">1334x600x32x60</AnyString>")); free(text);
+    text=xml_set(text,"AnyString","activeDeviceDisplayMode","0x0b8bea18","2400x1080x32x60");
+    assert(strstr(text,">2400x1080x32x60</AnyString>")); free(text);
     /* Render scale affects storage only; explicit UI scale applies in both adaptive modes. */
-    render_scale=33; exercise(800,600,1334,600); render_scale=100;
-    adaptive_ui=0; s2_game_resolution(&fixture_input_w,&fixture_input_h); exercise(800,600,1334,600);
+    render_scale=33; exercise(800,600,2400,1080); render_scale=100;
+    adaptive_ui=0; s2_game_resolution(&fixture_input_w,&fixture_input_h); exercise(800,600,2400,1080);
 #else
     (void)read_text; (void)xml_property_value; (void)xml_set; (void)ui_bounded_factor;
 #endif

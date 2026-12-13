@@ -26,7 +26,14 @@ def main():
     optional = set(folders) - {"EP9", "Base"}
     options = json.loads(read("android/port.json"))["options"]
     switches = [o for o in options if o["key"].startswith("pack_")]
-    assert {o["presentFolder"] for o in switches} == optional
+    # SP8 is a mod-installed IKEA compatibility registry entry (main.c),
+    # not a pack shipped by Legacy Collection. Keep testing its runtime
+    # always-enabled compatibility behavior below, but require launcher switches for shipped packs.
+    catalog = read("android/host/sims2_pack_catalog.c")
+    shipped_optional = set(re.findall(r'\{"((?:EP|SP)\d+)", 0x[0-9A-Fa-f]+u\}', catalog))
+    assert optional - shipped_optional == {"SP8"}
+    assert shipped_optional <= optional
+    assert {o["presentFolder"] for o in switches} == shipped_optional
     assert all(o["default"] == "1" and o["type"] == "bool" and o["only"] == ["legacy"] and o["launcherOnly"] for o in switches)
     assert all(o["title"].get("en") and o["title"].get("ru") for o in switches)
     launch = read("android/launcher/android/src/port/launcher/Launch.java")
@@ -136,7 +143,8 @@ static void save_store(void){++saves;}
         f'_putenv_s("PORT_OPTION_PACK_{folder}","0");assert(!pack_enabled("{folder}"));'
         f'_putenv_s("PORT_OPTION_PACK_{folder}","1");assert(pack_enabled("{folder}"));'
         f'_putenv_s("PORT_OPTION_PACK_{folder}","");'
-        for folder in sorted(optional))
+        for folder in sorted(shipped_optional))
+    optional_cases += '\n_putenv_s("PORT_OPTION_PACK_SP8","0");assert(pack_enabled("SP8"));_putenv_s("PORT_OPTION_PACK_SP8","");'
     test = r'''
 static void clear_names(find_t *f){for(int i=0;i<f->count;++i)free(f->names[i]);free(f->names);f->names=NULL;f->count=0;}
 static void gather_zip(void *arg,const char *name,unsigned char type){find_gather(arg,name,type);}

@@ -240,7 +240,12 @@ static double ui_desired_factor(void)
     int width, height;
     s2_game_resolution(&width, &height);
     int full = !adaptive_ui || ui_startup_fit || ui_fit_height_depth || ui_fit_linger == 2 || ui_fit_lot_until_scene;
-    int floor_width = adaptive_ui && ui_modal_floor_right > 800 ? ui_modal_floor_right : 800;
+    /* The Live HUD (control panel + expanded Wants/Fears + Needs) is wider than
+     * 800 units, and the expanded rewards catalog sits beside Wants/Fears too:
+     * at an 800-unit floor both run past the right edge of a 2400x1080 phone at
+     * 300% UI. 1024 is the original's regular layout width; height-bound fits
+     * (600/360 floors, tablets) are unaffected. */
+    int floor_width = adaptive_ui && ui_modal_floor_right > 1024 ? ui_modal_floor_right : 1024;
     int floor_height = full ? 600 : 360;
     if (adaptive_ui && ui_modal_floor_bottom > floor_height) floor_height = ui_modal_floor_bottom;
     return ui_bounded_factor(width, height, floor_width, floor_height);
@@ -266,6 +271,8 @@ static void ui_reposition_card(uint32_t manager, uint32_t root)
 }
 
 static void ui_owner_fit(uint32_t *owner, uint32_t self, int open);
+
+static void ui_chooser_background_layout(void);
 
 static void ui_sync_chooser(void)
 {
@@ -479,6 +486,7 @@ void s2_fit_tick(void)
     /* The pie menu lays out around the cursor in the current logical coordinates. */
     if (ui_pie_depth) return;
     double factor = ui_desired_factor();
+    ui_chooser_background_layout();
     if (!ui_layout_pending && factor == ui_applied_factor) return;
     uint32_t manager = s2_touch_owner_manager();
     if (!manager || !void_vm_readable(manager, 0x214) || MEM32(manager) != 0xA0E5B240u) return;
@@ -494,6 +502,7 @@ void s2_fit_tick(void)
     /* The original scale refresh resizes only the window tree; shaders and scene resources stay live. */
     void_call_guest_this(0xA0971A55u, manager, 0, NULL);
     ui_reposition_card(manager, root);
+    ui_chooser_background_layout();
     void_log("[ui-layout] scale %.4f root %ux%u in %.3f ms (no device reset)", factor,
         MEM32(root + 0x2C), MEM32(root + 0x30), (double)(void_monotonic_ns() - start) / 1e6);
     void_regs_load(&saved);
@@ -527,8 +536,98 @@ static void ui_owner_fit(uint32_t *owner, uint32_t self, int open)
 
 static _Thread_local unsigned ui_sampling_depth;
 static _Thread_local unsigned cs_scene_drawing;
+#ifdef VOID_HAS_CASTAWAY
+static _Thread_local uint32_t cs_scene_window;
+#endif
 int s2_font_drawing(void);
 int s2_ui_drawing(void) { return !cs_scene_drawing && (ui_sampling_depth!=0 || s2_font_drawing()); }
+
+/* The main 3D window belongs to the logical UI tree, while its scene is
+ * rendered on the physical backbuffer (00593C11). Its initial background
+ * clear still passes GetArea's logical rectangle to the scene renderer.
+ * Convert only that whole-window clear; scene/depth/offscreen rectangles
+ * retain the coordinates chosen by their own render passes. */
+int s2_ui_scene_clear_rect(uint32_t rect[4])
+{
+#ifdef VOID_HAS_CASTAWAY
+    uint32_t window = cs_scene_window;
+    if (!window || !void_vm_readable(window, 0x34)) return 0;
+    uint32_t manager = MEM32(window + 4);
+    if (!manager || !void_vm_readable(manager, 0x44) || MEM32(manager) != 0x011D2300u) return 0;
+    uint32_t root = MEM32(manager + 0x40);
+    if (!root || !void_vm_readable(root, 0x34) || MEM32(root + 4) != manager ||
+        MEM32(window + 0x24) || MEM32(window + 0x28) ||
+        MEM32(window + 0x2C) != MEM32(root + 0x2C) || MEM32(window + 0x30) != MEM32(root + 0x30)) return 0;
+    for (unsigned i = 0; i < 4; ++i)
+        if (rect[i] != MEM32(window + 0x24 + 4 * i)) return 0;
+    int width, height;
+    s2_game_resolution(&width, &height);
+    static unsigned logged;
+    if (logged++ < 4) void_log("[ui-cover] scene window=%08X table=%08X id=%08X clear %ux%u -> %dx%d",
+        window, MEM32(window), MEM32(window + 0x10), rect[2], rect[3], width, height);
+    rect[2] = (uint32_t)width;
+    rect[3] = (uint32_t)height;
+    return 1;
+#else
+    (void)rect;
+    return 0;
+#endif
+}
+
+/* The original Castaway main-window paint increments +154 each paint.
+ * Do not turn an ordinary black scene or a later fade into a startup hold. */
+uint32_t s2_ui_scene_startup_window(void)
+{
+#ifdef VOID_HAS_CASTAWAY
+    uint32_t window = cs_scene_window;
+    if (window && void_vm_readable(window, 0x158) && MEM32(window) == 0x011B6290u &&
+        MEM32(window + 0x154) <= 3) return window;
+#endif
+    return 0;
+}
+
+#ifdef VOID_HAS_CASTAWAY
+static int cs_cutscene_running(void);
+#endif
+/* Shared committed-mode gate: a pending mode transition is not Live. */
+static uint32_t cs_committed_owner(void)
+{
+#ifdef VOID_HAS_CASTAWAY
+    if (!void_vm_readable(0x014440ECu,4)) return 0;
+    uint32_t owner=MEM32(0x014440ECu);
+    if (owner && void_vm_readable(owner,0x44) && MEM32(owner)==0x011ACC80u &&
+        MEM32(owner+0x3C)==MEM32(owner+0x40)) return owner;
+#endif
+    return 0;
+}
+int s2_ui_live_mode(void)
+{
+#ifdef VOID_HAS_CASTAWAY
+    if (s2_is_castaway()) {
+        uint32_t owner=cs_committed_owner();
+        return owner && MEM32(owner+0x3C)==2;
+    }
+#endif
+    return !!(s2_touch_context() & S2_TOUCH_LIVE);
+}
+int s2_ui_scene_hold_allowed(void)
+{
+#ifdef VOID_HAS_CASTAWAY
+    unsigned context = s2_touch_context();
+    if (!s2_is_castaway() || (context & (S2_TOUCH_MODAL | S2_TOUCH_OPTIONS | S2_TOUCH_CAS |
+        S2_TOUCH_CHOOSER | S2_TOUCH_FOCUSED_TEXT))) return 0;
+    uint32_t owner = cs_committed_owner();
+    if (!owner || (MEM32(owner + 0x3C) != 2 && MEM32(owner + 0x3C) != 8 &&
+        MEM32(owner + 0x3C) != 9)) return 0;
+    void_regs saved;
+    void_regs_save(&saved);
+    int cinematic = cs_cutscene_running();
+    void_regs_load(&saved);
+    return !cinematic;
+#else
+    return 0;
+#endif
+}
 
 void sub_A08B8600_lifted(void);
 void sub_A08B8600(void)
@@ -567,10 +666,8 @@ static uint32_t cs_cutscene_call(uint32_t object, unsigned slot)
 
 static int cs_cutscene_running(void)
 {
-    if (!void_vm_readable(0x014440ECu, 4)) return 0;
-    uint32_t owner = MEM32(0x014440ECu);
-    if (!owner || !void_vm_readable(owner, 0x74) || MEM32(owner) != 0x011ACC80u ||
-        MEM32(owner + 0x3C) != 2 || MEM32(owner + 0x40) != 2) return 0;
+    uint32_t owner = cs_committed_owner();
+    if (!owner || !void_vm_readable(owner, 0x74) || MEM32(owner + 0x3C) != 2) return 0;
     uint32_t iface = MEM32(owner + 0x6C);
     if (iface < 0xE8) return 0;
     uint32_t scene = iface - 0xE8;
@@ -590,6 +687,7 @@ struct cs_mouse_scope {
     struct cs_mouse_scope *previous;
     int scaled;
     int32_t x, y, lx, ly;
+    int world;   /* 00592668 is passing x,y (pixels) to the game window */
 };
 static _Thread_local struct cs_mouse_scope *cs_mouse_active;
 
@@ -655,6 +753,19 @@ void sub_00708CC1(void)
      * record must be protected from a second inverse transform. */
     struct cs_mouse_scope current = {event, cs_mouse_active, scaled, (int32_t)x, (int32_t)y, lx, ly};
     cs_mouse_active = &current;
+    {   /* Development trace (debug.s2.options=touch_diagnostics=1). */
+        static int trace = -1;
+        static unsigned trace_logs;
+        if (trace < 0) trace = getenv("PORT_OPTION_TOUCH_DIAGNOSTICS") != NULL;
+        uint32_t type = void_vm_readable(event, 12) ? MEM32(event) : 0;
+        if (trace && type != 13 && trace_logs++ < 96) {
+            uint32_t manager = g_ecx;
+            int ok = void_vm_readable(manager, 0x180);
+            void_log("[cs-mouse] type=%u xy=%d,%d -> %d,%d repeated=%d manager=%08X capture=%08X modal=%08X depth=%u",
+                type, (int32_t)ox, (int32_t)oy, (int32_t)MEM32(event + 4), (int32_t)MEM32(event + 8), repeated,
+                manager, ok ? MEM32(manager + 0x30) : 0, ok ? MEM32(manager + 0x38) : 0, ok ? MEM32(manager + 0x17C) : 0);
+        }
+    }
     sub_00708CC1_lifted();
     cs_mouse_active = current.previous;
     if (scaled) { MEM32(event + 4) = ox; MEM32(event + 8) = oy; }
@@ -677,11 +788,13 @@ void sub_00592668(void)
         ox = MEM32(event + 4); oy = MEM32(event + 8);
         int32_t sx = scope->x, sy = scope->y;
         MEM32(event + 4) = (uint32_t)sx; MEM32(event + 8) = (uint32_t)sy;
+        ++scope->world;
         static unsigned logs;
         if (logs++ < 20)
             void_log("[cs-game] type=%u in=%d,%d out=%d,%d", type, (int32_t)ox, (int32_t)oy, sx, sy);
     }
     sub_00592668_lifted();
+    if (conv) --scope->world;
     if (conv && void_vm_writable(event, 12)) { MEM32(event + 4) = ox; MEM32(event + 8) = oy; }
 }
 
@@ -698,6 +811,29 @@ static void cs_world_screen_point(int32_t lx, int32_t ly, int32_t *sx, int32_t *
     for (struct cs_mouse_scope *scope = cs_mouse_active; scope; scope = scope->previous) {
         if (!scope->scaled || scope->lx != lx || scope->ly != ly) continue;
         *sx = scope->x; *sy = scope->y; break;
+    }
+}
+
+/* 00592668 hands the tools a point it already restored to pixels. The hooks
+ * below expect the logical one: scaling it again moved Build/Buy placement
+ * and the Mammamia lot pick away from the finger. Frame-side replays reach
+ * the tools without an active record, so also look at the recent points. */
+static void cs_tool_logical_point(int32_t *x, int32_t *y)
+{
+    for (struct cs_mouse_scope *scope = cs_mouse_active; scope; scope = scope->previous) {
+        if (!scope->scaled) continue;
+        if (scope->world && scope->x == *x && scope->y == *y) { *x = scope->lx; *y = scope->ly; return; }
+        if (scope->lx == *x && scope->ly == *y) return;
+    }
+    for (unsigned n = 0; n < 16u && n < cs_recent_next; ++n) {
+        unsigned i = (cs_recent_next - 1u - n) % 16u;
+        if (cs_recent_points[i].lx == *x && cs_recent_points[i].ly == *y) return;
+        if (cs_recent_points[i].x == *x && cs_recent_points[i].y == *y) {
+            static unsigned logs;
+            if (logs++ < 40) void_log("[cs-point] replayed pixel %d,%d -> logical %d,%d", *x, *y,
+                                      cs_recent_points[i].lx, cs_recent_points[i].ly);
+            *x = cs_recent_points[i].lx; *y = cs_recent_points[i].ly; return;
+        }
     }
 }
 
@@ -738,6 +874,7 @@ void sub_005DC506(void)
     if (cs_buy_world_tool(vt) && ui_applied_factor > 1.0 && point && void_vm_readable(point, 8)) {
         lx = (int32_t)MEM32(point);
         ly = (int32_t)MEM32(point + 4);
+        cs_tool_logical_point(&lx, &ly);
         uint64_t generation = void_input_cs_idle_generation(), sequence = void_cs_point_sequence();
         int replay = 0, divided = 0, depth = 0;
         pthread_mutex_lock(&cs_hand_echo_lock);
@@ -815,9 +952,10 @@ void sub_005D1482(void)
     uint32_t point = MEM32(g_esp + 12), tool = g_ecx;
     uint32_t vt = tool && void_vm_readable(tool, 4) ? MEM32(tool) : 0;
     int rewrite = vt == 0x011A4C78u && ui_applied_factor > 1.0 && point && void_vm_readable(point, 8);
-    int32_t lx = 0, ly = 0, sx = 0, sy = 0;
+    int32_t lx = 0, ly = 0, sx = 0, sy = 0, ox = 0, oy = 0;
     if (rewrite) {
-        lx = (int32_t)MEM32(point); ly = (int32_t)MEM32(point + 4);
+        ox = lx = (int32_t)MEM32(point); oy = ly = (int32_t)MEM32(point + 4);
+        cs_tool_logical_point(&lx, &ly);
         cs_world_screen_point(lx, ly, &sx, &sy);
         MEM32(point) = (uint32_t)sx; MEM32(point + 4) = (uint32_t)sy;
         static unsigned logs;
@@ -825,7 +963,7 @@ void sub_005D1482(void)
             sx, sy, lx, ly, MEM32(g_esp + 8));
     }
     sub_005D1482_lifted();
-    if (rewrite) { MEM32(point) = (uint32_t)lx; MEM32(point + 4) = (uint32_t)ly; }
+    if (rewrite) { MEM32(point) = (uint32_t)ox; MEM32(point + 4) = (uint32_t)oy; }
 }
 
 /* 011CC088/011CA0D0+198 -> 006CA77E; root traversal and final canvas flush. */
@@ -843,9 +981,12 @@ void sub_00593C11(void)
         void_log("[cs-scene] physical scene scope inside UI depth=%u game=%08X table=%08X state=%08X",
             ui_sampling_depth, game, vt, vt && void_vm_readable(vt + 0xE0, 4) ? MEM32(vt + 0xE0) : 0);
     }
+    uint32_t previous_window = cs_scene_window;
+    cs_scene_window = g_ecx;
     ++cs_scene_drawing;
     sub_00593C11_lifted();
     --cs_scene_drawing;
+    cs_scene_window = previous_window;
 }
 
 void sub_006CA77E_lifted(void);
@@ -1117,15 +1258,123 @@ void sub_A061A2F9(void)
     s2_touch_reset_cas_pan();
 }
 
+static void ui_chooser_background_layout(void)
+{
+    if (!ui_fit_chooser || ui_chooser_attach_depth ||
+        !void_vm_readable(ui_fit_chooser, 0x19C)) return;
+    uint32_t parent = MEM32(ui_fit_chooser + 0x198);
+    if (!parent || !void_vm_readable(parent, 0xEC) ||
+        MEM32(parent + 0x10) != 0xCDA360CEu) return;
+    void_regs saved;
+    void_regs_save(&saved);
+    uint32_t id = 0x0DA36C7Du;
+    uint32_t window = void_call_guest_this(0xA09314F0u, parent, 1, &id);
+    if (window && void_vm_readable(window, 0x11C) &&
+        MEM32(window) == 0xA0E541A8u && MEM32(window + 0x58) == parent) {
+        /* Pbuffer paint is local and bounded by its allocation. Paint this
+         * background directly on the desktop, then stretch its image below. */
+        if (MEM32(window + 0xE8) & 0x20u) {
+            uint32_t flags[2] = {0x20u, 0};
+            void_call_guest_this(0xA0932C88u, window, 2, flags);
+        }
+        int width, height; s2_game_resolution(&width, &height);
+        uint32_t x = 0u - MEM32(parent + 0x24), y = 0u - MEM32(parent + 0x28);
+        uint32_t bounds[4] = {x, y, x + (uint32_t)ceil(width / ui_applied_factor),
+                                  y + (uint32_t)ceil(height / ui_applied_factor)};
+        int changed = 0;
+        for (unsigned n = 0; n < 4; ++n)
+            changed |= MEM32(window + 0xC8 + 4 * n) != bounds[n];
+        if (changed) void_call_guest_this(0xA0932914u, window, 4, bounds);
+    }
+    void_regs_load(&saved);
+}
+
+/* Only the startup chooser's aerial bitmap. Its stock painter builds a
+ * destination with the image's native span (A09376AA..A09376C0). Replacing
+ * SetArea alone therefore cannot make it fill the magnified UI desktop.
+ * Install through dispatch at the existing chooser attach hook, before paint;
+ * every other bitmap retains the original painter and window geometry. */
+static void_fn chooser_bitmap_paint_original;
+static void ui_chooser_background_paint(void)
+{
+    uint32_t window = g_ecx;
+    uint32_t owner = ui_fit_chooser;
+    uint32_t parent = owner && void_vm_readable(owner, 0x19C) ? MEM32(owner + 0x198) : 0;
+    uint32_t manager = s2_touch_owner_manager();
+    if (!parent || !manager || !void_vm_readable(window, 0x11C) ||
+        MEM32(window) != 0xA0E541A8u || MEM32(window + 0x10) != 0x0DA36C7Du ||
+        MEM32(window + 0x58) != parent || MEM32(window + 4) != manager ||
+        !void_vm_readable(parent, 0xEC) || MEM32(parent + 0x10) != 0xCDA360CEu ||
+        !(MEM32(window + 0xE8) & 1u) || !(MEM32(parent + 0xE8) & 1u)) {
+        chooser_bitmap_paint_original();
+        return;
+    }
+    uint32_t canvas = MEM32(window + 0x88), image = MEM32(window + 0xFC);
+    if (!canvas || !image || !void_vm_readable(canvas, 4) ||
+        MEM32(canvas) != 0xA0E4ED70u || !void_vm_readable(image, 4) ||
+        !void_vm_readable(MEM32(image), 0x34) || !void_vm_writable(g_esp - 48, 48)) {
+        chooser_bitmap_paint_original();
+        return;
+    }
+    void_regs saved;
+    void_regs_save(&saved);
+    uint32_t scratch = g_esp - 48;
+    g_esp = scratch;
+    uint32_t source = void_call_guest_this(MEM32(MEM32(image) + 0x30), image, 0, NULL);
+    if (!void_vm_readable(source, 16)) {
+        void_regs_load(&saved);
+        chooser_bitmap_paint_original();
+        return;
+    }
+    int l = (int32_t)MEM32(source), t = (int32_t)MEM32(source + 4);
+    int r = (int32_t)MEM32(source + 8), b = (int32_t)MEM32(source + 12);
+    int width, height;
+    s2_game_resolution(&width, &height);
+    int dw = (int)ceil(width / ui_applied_factor), dh = (int)ceil(height / ui_applied_factor);
+    if (r <= l || b <= t || dw <= 0 || dh <= 0) {
+        void_regs_load(&saved);
+        chooser_bitmap_paint_original();
+        return;
+    }
+    /* The stock 1044x788 PNG has a 10-pixel decorative frame around 1024x768. */
+    if (r - l == 1044 && b - t == 788) { l += 10; t += 10; r -= 10; b -= 10; }
+    int sw = r - l, sh = b - t;
+    if ((int64_t)sw * dh > (int64_t)sh * dw) {
+        int crop = (int)((int64_t)sh * dw / dh);
+        l += (sw - crop) / 2; r = l + crop;
+    } else {
+        int crop = (int)((int64_t)sw * dh / dw);
+        t += (sh - crop) / 2; b = t + crop;
+    }
+    uint32_t rects[8] = {(uint32_t)l, (uint32_t)t, (uint32_t)r, (uint32_t)b,
+                         0, 0, (uint32_t)dw, (uint32_t)dh};
+    for (unsigned n = 0; n < 8; ++n) MEM32(scratch + 4 * n) = rects[n];
+    uint32_t clip = scratch + 16, white = UINT32_MAX;
+    void_call_guest_this(MEM32(MEM32(canvas) + 0x90), canvas, 1, &clip);
+    void_call_guest_this(MEM32(MEM32(canvas) + 0x54), canvas, 1, &white);
+    uint32_t args[3] = {image, scratch, scratch + 16};
+    /* Existing canvas scaled blit A08BBCA0; uses the normal UI scale/backend. */
+    void_call_guest_this(MEM32(MEM32(canvas) + 0x9C), canvas, 3, args);
+    void_regs_load(&saved);
+    g_eax = (g_eax & 0xFFFFFF00u) | 1u;
+    g_esp += 4; /* original A0937788: ret, no arguments */
+}
+
 /* The startup chooser and loading service are persistent objects: fit their
  * attached windows, then restore gameplay's scale when those windows leave. */
 void sub_A0769278_lifted(void);
 void sub_A0769278(void)
 {
+    if (!chooser_bitmap_paint_original) {
+        chooser_bitmap_paint_original = void_dispatch_find(0xA09375F7u);
+        if (chooser_bitmap_paint_original)
+            void_dispatch_add(0xA09375F7u, ui_chooser_background_paint);
+    }
     ui_owner_fit(&ui_fit_chooser, g_ecx, 1);
     ++ui_chooser_attach_depth;
     sub_A0769278_lifted();
     --ui_chooser_attach_depth;
+    ui_chooser_background_layout();
 }
 
 void sub_A0769B01_lifted(void);

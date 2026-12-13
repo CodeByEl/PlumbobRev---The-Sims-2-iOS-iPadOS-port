@@ -49,6 +49,7 @@ static int dircache_stat(const char *path,struct stat *st){
 static int void_vm_readable(uint32_t a,uint32_t n){return a>=0x1000 && a<=sizeof memory && n<=sizeof memory-a;}
 #define MEM32(a) (*(uint32_t *)(memory+(uint32_t)(a)))
 #define MEM16(a) (*(uint16_t *)(memory+(uint32_t)(a)))
+void sub_A0614501_lifted(void){g_eax=1;}
 void sub_A0C0F2B2_lifted(void){++calls;g_eax=0xABCDEF01u;g_esp+=8;}
 '''
     harness += source.replace('#include "host.h"', '')

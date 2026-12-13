@@ -62,6 +62,16 @@ void void_stat_add(int k,uint64_t ns,uint64_t b){(void)k;(void)ns;(void)b;}
 void void_readcache_flush_dir(const char *d){(void)d;}
 void void_readcache_flush_key(uint64_t k){(void)k;}
 ssize_t void_readcache_pread(int fd,uint64_t k,void *o,size_t n,off_t at){(void)fd;(void)k;(void)o;(void)n;(void)at;return -2;}
+/* Downloads validation is covered by check_downloads_guard.py. These
+ * fixtures use ordinary files outside a profile, never a package/direct read. */
+static int package_prepare(const char *p,int fd,struct stat *st,off_t *size){(void)p;(void)fd;(void)st;(void)size;return 0;}
+static const char *profile_data_relative(const char *p){(void)p;return NULL;}
+static int refuse_download(const char *p){(void)p;return 0;}
+static int downloads_package(const char *p){(void)p;return 0;}
+static int package_refuse_unlink(const char *p){(void)p;assert(0);return 1;}
+static void package_note_removed(const char *p){(void)p;}
+static unsigned g_cur_func,g_esp;
+static int void_vm_readable(uint32_t p,uint32_t n){(void)p;(void)n;return 0;}
 static FILE *path_trace,*io_trace;
 #define IOTRACE(...) do{if(0)fprintf(io_trace,__VA_ARGS__);}while(0)
 static void files_flush_all(void){}
@@ -99,8 +109,11 @@ static void void_object_release(void_object *o){
 }
 static unsigned void_handle_new(void_object *o){assert(owned&&o==current);return 7;}
 typedef struct file_t {int fd,is_dir,std_stream;uint32_t wlen;int werr;struct file_t *wnext;
- uint64_t path_key;int cached_reads,lazy;off_t lazy_pos;const zm_entry *zip_entry;} file_t;
-static file_t fixture_file,*dirty_files;
+ uint64_t path_key;int cached_reads,lazy;off_t lazy_pos;const zm_entry *zip_entry;
+ off_t direct_size;unsigned char *package_prefix;size_t package_prefix_size;} file_t;
+static int file_direct_reader(file_t *f){(void)f;assert(0);return -1;}
+static ssize_t package_direct_pread(int fd,void *b,size_t n,off_t at){(void)fd;(void)b;(void)n;(void)at;assert(0);return -1;}
+static file_t fixture_file={.direct_size=-1},*dirty_files;
 static void close_fixture_descriptor(void){assert(!close(fixture_file.fd));}
 static int file_flush(file_t *f){(void)f;return 0;}
 static int file_open_now(file_t *f,uint32_t h){(void)h;return f->fd>=0?0:-1;}
@@ -120,6 +133,11 @@ static int checked_lstat(const char *p,struct stat *s){assert(!owned);return lst
 #define opendir checked_opendir
 #define readdir checked_readdir
 #define lstat checked_lstat
+/* Check the actual syscall boundary as well as the balanced yield count. */
+static ssize_t checked_read(int fd,void *b,size_t n){assert(!n||!owned);return read(fd,b,n);}
+static ssize_t checked_pread(int fd,void *b,size_t n,off_t at){assert(!n||!owned);return pread(fd,b,n,at);}
+#define read checked_read
+#define pread checked_pread
 /* DeleteFile: the unlink and the caches' updates with the machine released. */
 static int unlinks,removed_calls,changed_calls;
 void dircache_removed(const char *p){(void)p;assert(!owned);++removed_calls;}

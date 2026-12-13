@@ -153,6 +153,7 @@ typedef struct gl_state {
     /* Dynamic buffers in persistent coherent stores, rotated on DISCARD (PowerVR: its glBufferData
        orphaning and mapped or SubData writes into a buffer in flight wait for the GPU or copy it) */
     int persistent_buffers;
+    int nooverwrite_subdata;
     uint64_t store_creates, store_retired;
     /* Indexed draws with a base vertex move the attribute pointers on affected Mali drivers. */
     int base_vertex_attrib;
@@ -548,6 +549,12 @@ static int gl_init(s2r_device *d)
         int powervr = renderer && strstr(renderer, "PowerVR") != NULL;
         G.persistent_buffers = G.buffer_storage && (!strcmp(choice, "persistent") || (powervr && strcmp(choice, "plain")));
         if (G.persistent_buffers) LOGGL("dynamic buffers in persistent coherent stores (%d a buffer at most)", GL_BUF_STORES + 1);
+        /* Development A/B for the GLES walking Sim (CPU-skinned dynamic buffer, NOOVERWRITE ranges):
+           debug.s2.glnooverwrite=subdata sends those writes through glBufferSubData. Read once. */
+        choice[0] = 0;
+        __system_property_get("debug.s2.glnooverwrite", choice);
+        G.nooverwrite_subdata = !strcmp(choice, "subdata");
+        if (G.nooverwrite_subdata) LOGGL("NOOVERWRITE buffer writes through glBufferSubData (debug.s2.glnooverwrite)");
     }
     {
         /* glDrawElementsBaseVertex hangs Midgard and drops neighbourhood draws on Mali-G51 r18p0.
@@ -1289,7 +1296,7 @@ static void gl_buffer_write(s2r_device *d, s2r_buffer *b, uint32_t offset, uint3
     if (mode == S2R_WRITE_DISCARD) glBufferData(GL_COPY_WRITE_BUFFER, g->size, NULL, g->dynamic ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
     if (!data || offset >= g->size) return;
     if (offset + size > g->size) size = g->size - offset;
-    if (mode == S2R_WRITE_NOOVERWRITE) {
+    if (mode == S2R_WRITE_NOOVERWRITE && !G.nooverwrite_subdata) {
         /* No GL_MAP_INVALIDATE_RANGE_BIT: with it the Adreno driver garbles the bytes outside the range
            that queued draws still read (Adreno 650/735: the neighbourhood chooser's panels and text
            thrown across the screen; the old layer's d3d9_resource.c learned it first). The whole range

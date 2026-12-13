@@ -70,6 +70,22 @@ static void void_log(const char *s,...){(void)s;}
 static int width=1170,height=540;
 static uint32_t win_manager=0x014E03E8u,g_ecx,g_eax,g_esp;
 static uint32_t scene_owner,scene_window;
+
+#define _Thread_local
+typedef void (*void_fn)(void);
+typedef struct {uint32_t eax,ecx,esp;} void_regs;
+static void_fn void_dispatch_find(uint32_t a){(void)a;return NULL;}
+static void void_dispatch_add(uint32_t a,void_fn f){(void)a;(void)f;}
+static void void_regs_save(void_regs *r){r->eax=g_eax;r->ecx=g_ecx;r->esp=g_esp;}
+static void void_regs_load(const void_regs *r){g_eax=r->eax;g_ecx=r->ecx;g_esp=r->esp;}
+static int s2_is_castaway(void){return 0;}
+static uint32_t s2_touch_modal_window(void){return 0;}
+static char *getenv(const char *s){(void)s;return NULL;}
+int s2_catalog_info(uint32_t);
+uint32_t s2_reward_thumbnail(uint32_t,uint32_t);
+int s2_reward_info(uint32_t,uint32_t);
+void s2_reward_track(uint32_t);
+
 static unsigned s2_touch_context(void){return context;}
 static uint32_t s2_touch_owner_manager(void){return owner_thread?win_manager:0;}
 static unsigned s2_touch_layout_epoch(void){return epoch;}
@@ -225,12 +241,22 @@ API void change_guard(unsigned which){
                 lib.prepare(1)
                 assert lib.info() == 1 and lib.prepared() == 1 and lib.shown() == 1
                 assert lib.stack() == 0x2F000
+            # Fresh holds inspect valid cells without requiring placement selection.
+            for mode in [256, 512]:
+                for address, value in [(0x0BD3CEE8, 0), (0x13E2852C, 0), (0x051E7AD8, 1)]:
+                    previous = lib.read32(address)
+                    lib.write32(address, value)
+                    lib.reset(mode, 0)
+                    assert lib.apply(0, 1, 7, size) == 1 and lib.shown() == 1
+                    assert lib.read32(address) == value and lib.stack() == 0x2F000
+                    lib.track(); ticket = lib.clear_ticket()
+                    assert ticket and not lib.clear(ticket) and not lib.cleared()
+                    lib.write32(address, previous)
             for address, value in [
                 (0x15212BE8, 0xA0E5449C), (0x15212BEC, 1), (0x15212CE0, 0),
                 (0x15212D14, 0), (0x0BD3CEC0, 0), (0x1377B4CC, 1),
                 (0x1377B5F4, 0), (0x13E284DC, 0), (0x13E285E8, 0),
-                (0x13E284AC, 513), (0x0BD3CEE8, 0), (0x0BE2091C, 0),
-                (0x13E2852C, 0), (0x051E7AD8, 1), (0x0F8432B8, 0),
+                (0x13E284AC, 513), (0x0BE2091C, 0), (0x0F8432B8, 0),
                 (0x0F843348, 0), (0x0F843318, 0), (0x0F84365C, 0),
             ]:
                 previous = lib.read32(address)
@@ -249,7 +275,7 @@ API void change_guard(unsigned which){
             for mode in [0, 4, 128, 257, 513]:
                 lib.reset(mode, 0)
                 assert not lib.bound(0x15212BE8) and not lib.info()
-            print('PASS captured Buy C: original PE RTTI/delegates, actual button flags104, selected membership/product popup, original page setter; absent/mismatched product original-info preparation,18 negatives,8 picker reentries; cached-selection clear dispatch once, stale/new ticket, product/owner/context/epoch/size rejection and ABI. Build runs the same captured object-catalog shape, not physical Build evidence.')
+            print('PASS captured Buy C: original PE RTTI/delegates, actual button flags104, live cell membership/product popup,6 unselected hold states without selection changes, original page setter; absent/mismatched product original-info preparation,15 negatives,8 picker reentries; cached-selection clear dispatch once, stale/new ticket, product/owner/context/epoch/size rejection and ABI. Build runs the same captured object-catalog shape, not physical Build evidence.')
         finally:
             ctypes.windll.kernel32.FreeLibrary.argtypes = [ctypes.c_void_p]
             ctypes.windll.kernel32.FreeLibrary(lib._handle)

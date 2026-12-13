@@ -65,3 +65,23 @@ void sub_A0C0F2B2(void)
     }
     sub_A0C0F2B2_lifted();
 }
+
+/* Startup "You have removed <pack>" modals (STR# 0xFF: Seasons, FreeTime, ...).
+ * sub_A0614B22 shows one for each bit set in the neighbourhoods' pack mask
+ * (A0614501, cdecl, no arguments, EAX = mask) but missing from the installed
+ * mask, and nothing records that it was shown, so the warning returns at
+ * every start. A pack switched off in the launcher (or not imported) is the
+ * player's choice: report an empty neighbourhood mask then. The hood-load
+ * handling of that content is unchanged. */
+void sub_A0614501_lifted(void);
+void sub_A0614501(void)
+{
+    sub_A0614501_lifted();
+    if (s2_is_castaway() || !g_eax) return;
+    uint32_t disabled = catalog_disabled_packs();
+    if (!disabled) return;
+    static unsigned logs;
+    if (logs++ < 4)
+        void_log("[packs] removed-pack warnings skipped: hood mask %08X, disabled %08X", g_eax, disabled);
+    g_eax = 0;
+}

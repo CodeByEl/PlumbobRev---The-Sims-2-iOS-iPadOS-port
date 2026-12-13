@@ -46,6 +46,8 @@ static int void_vm_readable(uint32_t p,size_t n){return p>0 && p+n<sizeof memory
 static void void_regs_save(void_regs *r){r->bank=bank;}
 static void void_regs_load(void_regs *r){bank=r->bank;}
 static void s2_touch_reset_cas_pan(void){++epochs;}
+static void ui_chooser_background_layout(void){}
+static int s2_touch_rewards(void){return 0;}
 static void void_log(const char *s,...){(void)s;}
 static void sub_A05CA399_lifted(void){g_eax=123;g_esp+=8;}
 static void sub_A05C0B82_lifted(void){assert(ui_fit_loading==g_ecx&&ui_applied_factor==1.8&&!ui_startup_fit);}
@@ -66,25 +68,25 @@ int main(void){
  MEM32(1000)=1100;MEM32(1100+0xBC)=0x12345678;
  int w,h;
  for(int scale=100;scale<=300;++scale){ui_scale=scale;s2_game_resolution(&w,&h);assert(w==2340&&h==1080);}
- ui_scale=300;assert(fabs(ui_desired_factor()-2.925)<1e-6);
+ ui_scale=300;assert(fabs(ui_desired_factor()-(2340./1024.))<1e-6);
  adaptive_ui=0;assert(ui_desired_factor()==1.8);
  ui_fit_height_depth=1;assert(ui_desired_factor()==1.8);ui_fit_height_depth=0;
  ui_modal_floor_bottom=900;assert(ui_desired_factor()==1.8);ui_modal_floor_bottom=0;adaptive_ui=1;
  bank=17;s2_fit_tick();assert(calls==1&&epochs==1&&bank==17);
- assert(s2_ui_pick(1000,585,293)==101);
+ assert(s2_ui_pick(1000,458,229)==101);
  MEM32(1300+4)=fixture_manager;
  MEM32(1300+0x24)=64;MEM32(1300+0x28)=(uint32_t)-45;
  MEM32(1300+0x2C)=735;MEM32(1300+0x30)=415;
  assert(ui_measure_modal(fixture_manager,1300,&w,&h)&&w==687&&h==476);
  ui_modal_floor_bottom=h;
- assert(fabs(ui_desired_factor()-1080./476.)<1e-6 && ui_applied_factor==2.925);
+ assert(fabs(ui_desired_factor()-1080./476.)<1e-6 && ui_applied_factor==(2340./1024.));
  ui_modal_floor_bottom=0;
  assert(!ui_measure_modal(fixture_manager+4,1300,&w,&h));
  for(int i=0;i<1000;++i){ui_layout_pending=1;s2_fit_tick();}assert(calls==1);
  ui_fit_height_depth=1;s2_fit_tick();assert(ui_applied_factor==1.8&&calls==2);
  ui_fit_height_depth=0;ui_fit_linger=2;ui_fit_linger_until=400;now=399;s2_fit_tick();assert(calls==2);
  now=400;ui_pie_depth=1;s2_fit_tick();assert(calls==2&&ui_applied_factor==1.8&&!ui_fit_linger);
- ui_pie_depth=0;s2_fit_tick();assert(calls==3&&ui_applied_factor==2.925);
+ ui_pie_depth=0;s2_fit_tick();assert(calls==3&&ui_applied_factor==(2340./1024.));
  ui_startup_fit=1;fixture_manager=0;s2_fit_tick();assert(calls==3);fixture_manager=100;s2_fit_tick();assert(calls==4&&ui_applied_factor==1.8);
  minimal_resume=1;s2_fit_tick();assert(!minimal_applications&&minimal_resume);
  ui_fit_chooser=2000;MEM32(2000)=0xA0DF9358u;MEM32(2000+0x198)=1600;
@@ -121,20 +123,23 @@ int main(void){
   assert(MEM32(2300+0x108)==pie_bounds[0]+100&&g_eax==pie_bounds[1]+110&&MEM32(2300+0x10C)==g_eax);
  }
  ui_applied_factor=1;g_esp=2700;sub_A05CA399();assert(g_eax==123&&g_esp==2708);
- ui_startup_fit=0;ui_fit_height_depth=0;ui_applied_factor=2.925;sub_A05C0B82();
- ui_fit_height_depth=0;ui_applied_factor=2.925;sub_A0C47EFC();
- ui_fit_height_depth=0;ui_applied_factor=2.925;sub_A0C44B8C();
+ ui_startup_fit=0;ui_fit_height_depth=0;ui_applied_factor=(2340./1024.);sub_A05C0B82();
+ ui_fit_height_depth=0;ui_applied_factor=(2340./1024.);sub_A0C47EFC();
+ ui_fit_height_depth=0;ui_applied_factor=(2340./1024.);sub_A0C44B8C();
  ui_fit_height_depth=0;
  MEM32(g_ecx+20)=35;sub_A0C42D84();assert(!ui_fit_lot_loading);
  s2_fit_tick();assert(ui_fit_lot_until_scene==g_ecx&&ui_applied_factor==1.8);
- s2_fit_scene_attached();s2_fit_tick();assert(ui_applied_factor==2.925);
+ s2_fit_scene_attached();s2_fit_tick();assert(ui_applied_factor==(2340./1024.));
  sub_A0C44B8C();ui_fit_height_depth=0;MEM32(g_ecx+20)=12;sub_A0C42D84();
  assert(!ui_fit_lot_until_scene&&!ui_fit_lot_loading);
  for(phys_w=320;phys_w<=4096;phys_w+=127)for(phys_h=240;phys_h<=2160;phys_h+=113){
   s2_game_resolution(&w,&h);assert(w>=800&&h>=600&&!(w&1)&&!(h&1));
   for(ui_scale=100;ui_scale<=300;ui_scale+=25){
-   ui_startup_fit=0;double gameplay=ui_desired_factor();assert(gameplay>=1&&w/gameplay>=799.999&&h/gameplay>=359.999);
-   ui_startup_fit=1;double modal=ui_desired_factor();assert(modal>=1&&modal<=gameplay&&w/modal>=799.999&&h/modal>=599.999);
+   ui_startup_fit=0;double gameplay=ui_desired_factor();
+   double width_floor=w<1024?w:1024.0;
+   assert(gameplay>=1&&w/gameplay+1e-6>=width_floor&&h/gameplay>=359.999);
+   ui_startup_fit=1;double modal=ui_desired_factor();
+   assert(modal>=1&&modal<=gameplay&&w/modal+1e-6>=width_floor&&h/modal>=599.999);
   }
  }
  ui_fit_chooser=ui_fit_town_loading=ui_fit_option=0;minimal_applications=0;

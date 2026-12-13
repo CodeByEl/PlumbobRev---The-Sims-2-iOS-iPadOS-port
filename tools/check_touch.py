@@ -315,6 +315,55 @@ public class TouchCheck {
  static void tap(TouchLayer t,float x,float y){t.onTouchEvent(one(0,x,y));t.onTouchEvent(one(1,x,y));}
  static void clean(){Handler.advance(1000);assert !GameActivity.mouse&&!GameActivity.rightMouse;for(boolean b:GameActivity.keys)assert !b;}
  static void noExtra(TouchLayer t){t.releaseAll();clean();}
+ static TouchLayer cafLayer(boolean cs,int kind){
+  layer(TouchLayer.CAS,kind,0);
+  TouchLayer t=new TouchLayer(new android.content.Context(),cs);t.syncContext(TouchLayer.CAS);return t;
+ }
+ static void cafGestures(){
+  for(boolean cs:new boolean[]{false,true}){
+   TouchLayer t=cafLayer(cs,2);int cmds=GameActivity.cameraCommands;
+   GameActivity.events.clear();t.onTouchEvent(one(0,500,500));t.onTouchEvent(one(2,700,600));
+   assert GameActivity.mouse&&GameActivity.events.contains("move:700:500"):"CAF shares native horizontal model drag cs="+cs+" events="+GameActivity.events;
+   t.onTouchEvent(two(5,1,700,600,900,600));assert !GameActivity.mouse;
+   assert GameActivity.events.stream().noneMatch(s->s.startsWith("key:27:")):"adding a finger releases CAF capture without Escape";
+   noExtra(t);
+   t=cafLayer(cs,2);GameActivity.events.clear();
+   t.onTouchEvent(one(0,500,500));t.onTouchEvent(one(2,500,700));
+   assert GameActivity.mouse&&GameActivity.events.contains("move:500:500"):"vertical CAF drag keeps native X and Y fixed";
+   noExtra(t);
+   t=cafLayer(cs,2);int targets=GameActivity.targetQueries,clicks=GameActivity.clicks;
+   tap(t,500,500);clean();assert GameActivity.targetQueries==targets&&GameActivity.clicks==clicks+1:"CAF scene tap reaches native mouse, not world target packets";
+   t=cafLayer(cs,2);int wheel=GameActivity.wheel,warps=GameActivity.warps;
+   t.onTouchEvent(one(0,500,500));t.onTouchEvent(two(5,1,500,500,700,500));
+   assert GameActivity.warps==warps+2:"pinch wheel stays at first CAF contact";
+   t.onTouchEvent(two(2,0,496,500,704,500));assert GameActivity.wheel==wheel;
+   t.onTouchEvent(two(2,0,495,500,705,500));assert GameActivity.wheel==wheel+120:"4.77 percent separation emits one positive wheel notch";
+   t.onTouchEvent(two(2,0,500,500,700,500));assert GameActivity.wheel==wheel;
+   // Translation and twist at constant separation cannot reach the world camera.
+   t.onTouchEvent(two(2,0,600,600,800,600));
+   t.onTouchEvent(two(2,0,700,500,700,700));
+   assert GameActivity.wheel==wheel&&GameActivity.cameraCommands==cmds;
+   noExtra(t);
+   for(int lift:new int[]{0,1}){
+    t=cafLayer(cs,2);t.onTouchEvent(one(0,500,500));t.onTouchEvent(two(5,1,500,500,700,500));
+    t.onTouchEvent(two(2,0,400,500,800,500));t.onTouchEvent(two(6,lift,400,500,800,500));
+    wheel=GameActivity.wheel;int remaining=lift==0?19:7;
+    t.onTouchEvent(event(2,0,new int[]{remaining},new float[]{1200},new float[]{800}));
+    t.onTouchEvent(event(1,0,new int[]{remaining},new float[]{1200},new float[]{800}));
+    assert GameActivity.wheel==wheel&&!GameActivity.mouse&&GameActivity.cameraCommands==cmds;noExtra(t);
+   }
+   for(boolean uiFirst:new boolean[]{false,true}){
+    t=cafLayer(cs,uiFirst?1:2);wheel=GameActivity.wheel;
+    t.onTouchEvent(one(0,500,500));GameActivity.kind=uiFirst?2:1;
+    t.onTouchEvent(two(5,1,500,500,700,500));t.onTouchEvent(two(2,0,300,400,900,600));
+    assert GameActivity.wheel==wheel&&GameActivity.cameraCommands==cmds:"CAF rejects mixed panel/scene pairs";
+    noExtra(t);
+   }
+   t=cafLayer(cs,2);GameActivity.events.clear();t.onTouchEvent(one(0,500,500));t.onTouchEvent(one(2,700,500));
+   t.syncContext(0);assert !GameActivity.mouse;
+   assert GameActivity.events.stream().noneMatch(s->s.startsWith("key:27:"));noExtra(t);
+  }
+ }
  static void castawayPoints(){
   GameActivity.context=TouchLayer.BUY;GameActivity.kind=2;GameActivity.tool=0;
   TouchLayer t=new TouchLayer(new android.content.Context(),true);t.syncContext(TouchLayer.BUY);
@@ -1312,6 +1361,26 @@ public class TouchCheck {
   Handler.advance(1);assert GameActivity.infos==infos+1;t.onTouchEvent(one(1,600,500));clean();assert GameActivity.clicks==clicks;
   t=layer(512,73,0);t.onTouchEvent(one(0,600,500));t.onTouchEvent(one(2,600,560));Handler.advance(500);t.onTouchEvent(one(1,600,560));clean();assert GameActivity.infos==infos+1&&GameActivity.clicks==clicks;
  }
+ static void catalogInfoParity(){
+  for(boolean cs:new boolean[]{false,true})for(int mode:new int[]{256,512}){
+   TouchLayer t=layer(mode,65,cs?5:1);if(cs){t=new TouchLayer(new android.content.Context(),true);t.syncContext(mode);}
+   int infos=GameActivity.infos,clicks=GameActivity.clicks;
+   t.onTouchEvent(one(0,600,500));Handler.advance(449);assert GameActivity.infos==infos;
+   Handler.advance(1);assert GameActivity.infos==infos+1;Handler.advance(700);
+   assert GameActivity.clicks==clicks&&!GameActivity.mouse:"hold never clicks or selects";
+   t.onTouchEvent(one(2,700,400));t.onTouchEvent(one(1,700,400));clean();
+   assert GameActivity.clicks==clicks&&GameActivity.infos==infos+1:"post-hold drag/release consumed";
+   // A card adds no Java next-tap suppression: native same/other cell receives its click.
+   for(int x:new int[]{600,800}){GameActivity.kind=65;tap(t,x,500);clean();assert GameActivity.clicks==++clicks;}
+   GameActivity.kind=2;int points=GameActivity.csClicks;
+   tap(t,1200,400);clean();
+   assert cs?GameActivity.csClicks==points+1:GameActivity.clicks==clicks+1:"world cs="+cs+" points="+points+" now="+GameActivity.csClicks+" clicks="+clicks+" now="+GameActivity.clicks;
+   noExtra(t);
+   t=layer(mode,65,cs?5:1);if(cs){t=new TouchLayer(new android.content.Context(),true);t.syncContext(mode);}
+   infos=GameActivity.infos;t.onTouchEvent(one(0,600,500));GameActivity.layoutEpoch++;
+   Handler.advance(500);t.onTouchEvent(one(1,600,500));clean();assert GameActivity.infos==infos;
+  }
+ }
  static void settingsChord(){
   TouchLayer disabled=layer(64,2,0);int settingsBefore=GameActivity.settingsRequests;
   disabled.onTouchEvent(one(0,400,400));disabled.onTouchEvent(two(5,1,400,400,700,400));disabled.onTouchEvent(three(5,2));disabled.onTouchEvent(three(6,2));disabled.onTouchEvent(two(6,1,400,400,700,400));disabled.onTouchEvent(one(1,400,400));
@@ -1502,7 +1571,7 @@ public class TouchCheck {
   GameActivity.context=512;a.refreshObjectControls();a.ctrlButton.performClick();assert GameActivity.keys[0x11];
   a.onWindowFocusChanged(false);assert !a.ctrlLatched&&!GameActivity.keys[0x11];
  }
- public static void main(String[] args)throws Exception {heightPickup();heightButtons();castawayPoints();touchUx();world();targetMenu();navigationMouseMoves();cameraContacts();pieDismiss();directTools();ui();multi();contextHold();widgetSwipes();cancelTap();settingsChord();floorGestures();gestureSafety();actualActivity();radialMenu();controller();objectPreview();objectRotation();catalogDrag();areaFill();commandHandoff();platform();System.out.println("Native-first touch PASS: guarded objectpreview/buttons/commit-once, kind6click-only, camera/tap2 distinction, mixed HUD/world pinches, pie off-item dismissal and slow item taps, held original buttons, remaining finger/rejoined pinch, UI hold right click and balanced cancellation, natural yaw, Escape order, pinned UI, Town0, CAS model/pan/3xzoom, batched motion, chooser swipes, three-finger floors, no gesture clicks, full text/scale, held-object twist/fill serial, Activity ownership, safe insets/rotation, QA profile validation and display rates");}
+ public static void main(String[] args)throws Exception {heightPickup();heightButtons();cafGestures();castawayPoints();catalogInfoParity();touchUx();world();targetMenu();navigationMouseMoves();cameraContacts();pieDismiss();directTools();ui();multi();contextHold();widgetSwipes();cancelTap();settingsChord();floorGestures();gestureSafety();actualActivity();radialMenu();controller();objectPreview();objectRotation();catalogDrag();areaFill();commandHandoff();platform();System.out.println("Native-first touch PASS: guarded objectpreview/buttons/commit-once, kind6click-only, camera/tap2 distinction, mixed HUD/world pinches, pie off-item dismissal and slow item taps, held original buttons, remaining finger/rejoined pinch, UI hold right click and balanced cancellation, natural yaw, Escape order, pinned UI, Town0, Base/CS CAF native drag/pan/3xzoom, batched motion, chooser swipes, three-finger floors, no gesture clicks, full text/scale, held-object twist/fill serial, Activity ownership, safe insets/rotation, QA profile validation and display rates");}
 }
 '''
 
@@ -1512,8 +1581,104 @@ def method(source,signature):
         depth+=(source[end]=='{')-(source[end]=='}');end+=1
     return source[start:end].replace('private ','')
 
+def native_caf_checks(touch_source,cc):
+    """Optional C fixture: TOUCH_CAF_CC='zig cc' python tools/check_touch.py."""
+    import shlex,zig_build
+    layout=(ROOT/'android/host/sims2_cas_layout.c').read_text(encoding='utf-8')
+    getter=method(layout,'uint32_t s2_cas_view_editor(').replace('s2_cas_view_editor(', 'fixture_view_editor(',1)
+    picker=method(touch_source,'static void cs_touch_barrier(')
+    decoration=method(picker,'if ((result & 3) != 2 && !modal')
+    source=r'''
+#include <stdint.h>
+#include <stddef.h>
+#include <assert.h>
+#include <stdio.h>
+enum { M=0x10000,R=0x20000,E=0x30000,O=0x40000,RES=0x50000,W=0x60000,H=0x70000,N=0x70100 };
+enum { S2_TOUCH_CAS=4,S2_TOUCH_FOCUSED_TEXT=1024 };
+static uint32_t memory[0x02000000/4], flags;
+#define MEM32(x) memory[(uint32_t)(x)/4]
+static int void_vm_readable(uint32_t p,size_t n){return p && (uint64_t)p+n<=sizeof memory;}
+static uint32_t void_thread_id(void){return 7;}
+static unsigned s2_touch_context(void){return flags;}
+static uint32_t cs_manager_root(uint32_t m){return MEM32(m+0x40);}
+static struct {uint32_t manager,root,thread,modal;} cs_touch={M,R,7,0};
+typedef struct {uint32_t editor,resource,manager,root;} cas_state;
+static cas_state cas_states[2];
+''' + getter + r'''
+static uint32_t (*s2_cas_view_editor)(int)=fixture_view_editor;
+''' + method(touch_source,'static int cs_cas_mode(') + '\n' + method(touch_source,'static uint32_t cs_caf_editor(') + '\n' + method(touch_source,'static int cs_caf_rotation_window(') + r'''
+static int menu_extra;
+static int menu_kind(uint32_t w,uint32_t m,uint32_t r){return menu_extra;}
+static int (*s2_cs_menu_kind)(uint32_t,uint32_t,uint32_t)=menu_kind;
+static int cs_pick_ready(uint32_t m,uint32_t r){return 1;}
+static unsigned s2_touch_layout_epoch(void){return 1;}
+static int decorate(int result,int extra){
+    uint32_t modal=0,manager=M,root=R,hit=W;unsigned epoch=1;
+    int controls=extra,speed=1;menu_extra=extra;
+''' + decoration + r'''
+    return result;
+}
+int main(void){
+    cas_states[1]=(cas_state){E,RES,M,R};
+    MEM32(0x014440EC)=O;MEM32(O)=0x011ACC80;MEM32(O+0x3C)=1;
+    MEM32(M+0x40)=R;MEM32(E)=0x011B3540;MEM32(E+4)=M;
+    MEM32(E+0xD8)=1;MEM32(E+0x2B4)=RES;MEM32(E+0x58)=R;
+    MEM32(E+0x29C)=1;MEM32(R+0xD8)=1;MEM32(R+0x2C)=800;
+    assert(cs_caf_editor()==E); /* 4:3 identity does not require widened panes. */
+    MEM32(M+0x30)=W;assert(cs_caf_editor()==E);MEM32(M+0x30)=0; /* keep context during native capture */
+    cs_touch.thread=8;assert(!cs_caf_editor());cs_touch.thread=7;
+    cs_touch.modal=W;assert(!cs_caf_editor());cs_touch.modal=0;
+    flags=16;assert(!cs_caf_editor());flags=S2_TOUCH_FOCUSED_TEXT;assert(cs_caf_editor()==E);flags=0;
+    MEM32(O+0x3C)=8;assert(!cs_caf_editor());MEM32(O+0x3C)=1;
+    s2_cas_view_editor=0;assert(!cs_caf_editor());s2_cas_view_editor=fixture_view_editor;
+    const unsigned offsets[]={0,4,0xD8,0x2B4,0x58,0x29C};
+    for(unsigned i=0;i<sizeof offsets/sizeof offsets[0];i++){
+        uint32_t saved=MEM32(E+offsets[i]);MEM32(E+offsets[i])=0;assert(!cs_caf_editor());MEM32(E+offsets[i])=saved;
+    }
+    MEM32(E+0x5B0)=1;assert(!cs_caf_editor());MEM32(E+0x5B0)=0;
+    MEM32(R+0xD8)=0;assert(!cs_caf_editor());MEM32(R+0xD8)=1;
+    MEM32(M+0x40)=R+4;assert(!cs_caf_editor());MEM32(M+0x40)=R;
+    MEM32(M+0x38)=W;assert(!cs_caf_editor());MEM32(M+0x38)=0;
+    MEM32(M+0x17C)=1;assert(!cs_caf_editor());MEM32(M+0x17C)=0;
+    MEM32(W+4)=M;MEM32(W+0x10)=0x4D097B6D;MEM32(W+0x98)=H;
+    MEM32(H)=N;MEM32(H+4)=N;MEM32(N)=H;MEM32(N+4)=H;MEM32(N+8)=E+0x164;
+    MEM32(E+0x164)=0x011B37F4;assert(cs_caf_rotation_window(W,E));
+    MEM32(N+8)=E;assert(!cs_caf_rotation_window(W,E));MEM32(N+8)=E+0x164;
+    MEM32(E+0x164)=0;assert(!cs_caf_rotation_window(W,E));MEM32(E+0x164)=0x011B37F4;
+    MEM32(N+4)=N;assert(!cs_caf_rotation_window(W,E));MEM32(N+4)=H;
+    MEM32(N)=N;assert(!cs_caf_rotation_window(W,E));MEM32(N)=H;
+    MEM32(H+4)=H;assert(!cs_caf_rotation_window(W,E));MEM32(H+4)=N;
+    MEM32(W+0x98)=0xFFFFFFF0;assert(!cs_caf_rotation_window(W,E));MEM32(W+0x98)=H;
+    MEM32(W+0x10)=0xE000;assert(!cs_caf_rotation_window(W,E));MEM32(W+0x10)=0x4D097B6D;
+    MEM32(W+4)=M+4;assert(!cs_caf_rotation_window(W,E));MEM32(W+4)=M;
+    for(unsigned count=64;count<=65;count++){
+        MEM32(H)=N;MEM32(H+4)=N+(count-1)*32;
+        for(unsigned i=0;i<count;i++){
+            uint32_t node=N+i*32;
+            MEM32(node)=i+1==count?H:node+32;MEM32(node+4)=i?node-32:H;
+            MEM32(node+8)=i?0:E+0x164;
+        }
+        assert(cs_caf_rotation_window(W,E)==(count==64));
+    }
+    for(int extra=0;extra<4096;extra++)assert(decorate(2,extra)==2);
+    assert(decorate(1,0)==1&&decorate(0,0)==0&&decorate(0,256)==257);
+    puts("Native CAF owner/capture/lifetime, bounded procedure ring and scene/UI kind checks PASS");
+    return 0;
+}
+'''
+    out=ROOT/'build/test-touch-caf';out.mkdir(parents=True,exist_ok=True)
+    path=out/'check.c';path.write_text(source,encoding='utf-8',newline='\n')
+    binary=out/('check.exe' if os.name=='nt' else 'check')
+    env=os.environ.copy();env['ZIG_GLOBAL_CACHE_DIR']=str(out/'zig-global-cache');env['ZIG_LOCAL_CACHE_DIR']=str(out/'zig-local-cache')
+    zig_build.run([*shlex.split(cc),'-std=c11','-O0',str(path),'-o',str(binary)],env=env,check=True)
+    subprocess.run([str(binary)],check=True)
+
 def main():
     touch_source=(ROOT/'android/host/sims2_touch.c').read_text(encoding='utf-8')
+    if os.environ.get('TOUCH_CAF_CC'): native_caf_checks(touch_source,os.environ['TOUCH_CAF_CC'])
+    cs_picker=method(touch_source,'static void cs_touch_barrier(')
+    menu_guard=cs_picker[:cs_picker.index('int extra = s2_cs_menu_kind')].rsplit('if (',1)[1]
+    assert '(result & 3) != 2' in menu_guard, 'CAF scene kind 2 must bypass menu decoration: UI bit 1 would turn it into kind 3'
     assert 'int keep_raw_want = touch_live_want_fear_point(root, x, y);' in touch_source
     assert 'uint32_t target = keep_raw_want ? 0 :' in touch_source
     assert 's2_touch_context() != S2_TOUCH_LIVE' in touch_source

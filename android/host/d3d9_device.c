@@ -3,6 +3,7 @@
 #include "sims2_pie_timing.h"
 #include "input.h"
 #include "sims2_settings.h"
+#include "../render/s2r_internal.h"
 #include <unistd.h>
 #include <math.h>
 #include <time.h>
@@ -11,6 +12,71 @@
 
 d3d_device *g_d3d_device;
 
+/* Retain the displayed loading image for an empty startup scene. */
+static struct {
+    d3d_device *device;
+    uint64_t deadline;
+    unsigned skipped, candidate, content;
+} scene_start;
+
+#ifdef VOID_ANDROID_APP
+#include <android/native_window.h>
+extern void *void_android_window_current(uint32_t *serial, int wait);
+#endif
+extern int s2r_renderer_has_presented(void);
+typedef struct { uint64_t pause; uint32_t window; int available; } scene_surface;
+static pthread_mutex_t scene_present_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    uint64_t generation;
+    d3d_device *device;
+    scene_surface surface;
+    int ready;
+} scene_present;
+static scene_surface scene_surface_current(void)
+{
+    scene_surface s = { .pause = void_audio_pause_state() };
+#ifdef VOID_ANDROID_APP
+    void *w = void_android_window_current(&s.window, 0);
+    s.available = w != NULL;
+    if (w) ANativeWindow_release(w);
+#endif
+    /* A pause/resume during the window snapshot invalidates this sample. */
+    if ((s.pause & 1u) || s.pause != void_audio_pause_state()) s.available = 0;
+    return s;
+}
+static int scene_surface_same(scene_surface a, scene_surface b)
+{
+    return a.available && b.available && a.pause == b.pause && a.window == b.window;
+}
+static void scene_present_reset(void)
+{
+    pthread_mutex_lock(&scene_present_lock);
+    ++scene_present.generation;
+    scene_present.ready = 0;
+    scene_present.device = NULL;
+    pthread_mutex_unlock(&scene_present_lock);
+}
+static int scene_has_retained_frame(d3d_device *d)
+{
+    pthread_mutex_lock(&scene_present_lock);
+    scene_surface current = scene_surface_current();
+    int ready = scene_present.ready && scene_present.device == d &&
+        scene_surface_same(current, scene_present.surface);
+    if (!ready) scene_present.ready = 0;
+    pthread_mutex_unlock(&scene_present_lock);
+    return ready;
+}
+
+static void scene_start_clear(d3d_device *d)
+{
+    if (scene_start.device != d) memset(&scene_start, 0, sizeof scene_start);
+    scene_start.device = d;
+    unsigned candidate = s2_ui_scene_startup_window() != 0;
+    if (candidate && !scene_start.candidate && !scene_start.skipped)
+        scene_start.deadline = void_monotonic_ns() + 20000000000ull;
+    scene_start.candidate = candidate;
+    scene_start.content = 0;
+}
 
 /* What Direct3D 9 answered on the Windows PC (NVIDIA GeForce RTX 4060, see
  * build/d3d9-native/caps-dump.txt); a few limits follow the Mali GPU. */
@@ -465,6 +531,8 @@ COM_METHOD(dev, Reset, 2)
 {
     d3d_device *d = DEV;
     uint32_t pp = ARG(1);
+    memset(&scene_start, 0, sizeof scene_start);
+    scene_present_reset();
     int dimensions_only = 1;
     for (int i = 2; i < 14; ++i) {
         uint32_t value = MEM32(pp + 4u * (uint32_t)i);
@@ -489,14 +557,31 @@ COM_METHOD(dev, Reset, 2)
  * the device (d3d_rt_device), after the state that changed (d3d9_thread.c). */
 /* The frame statistics report the game's thread: its CPU time and machine
  * waits travel with the present. */
-typedef struct { uint64_t game_cpu_ns, game_wait_ns, syncs, rt_wait_ns; } present_args;
+typedef struct {
+    uint64_t game_cpu_ns, game_wait_ns, syncs, rt_wait_ns;
+    uint64_t generation;
+    d3d_device *owner;
+    scene_surface surface;
+} present_args;
 static void run_present(void *args)
 {
     present_args *a = (present_args *)args;
     d3d_device *m = d3d_rt_device();
     S2_PIE_TIMING("render_present_in", m->frame);
-    if (s2r_on()) s2r_present(m, a->game_cpu_ns, a->game_wait_ns, a->syncs, a->rt_wait_ns);
+    if (s2r_on()) {
+        s2r_dev->present_ms = 0;
+        s2r_present(m, a->game_cpu_ns, a->game_wait_ns, a->syncs, a->rt_wait_ns);
+    }
     else d3d_gl_present(m, a->game_cpu_ns, a->game_wait_ns, a->syncs, a->rt_wait_ns);
+    scene_surface surface = scene_surface_current();
+    pthread_mutex_lock(&scene_present_lock);
+    if (a->generation == scene_present.generation) {
+        scene_present.device = a->owner;
+        scene_present.surface = surface;
+        scene_present.ready = scene_surface_same(a->surface, surface) &&
+            s2r_on() && s2r_dev->present_ms > 0 && s2r_renderer_has_presented();
+    }
+    pthread_mutex_unlock(&scene_present_lock);
     S2_PIE_TIMING("render_present_out", m->frame);
     ++m->frame;
     d3d_rt_frame_done();
@@ -521,6 +606,7 @@ static int defer_ui_resize_present(d3d_device *d)
 {
 #ifdef VOID_HAS_CASTAWAY
     if (s2_is_castaway() && s2_ui_only_resize()) {
+        scene_start.candidate = scene_start.content = 0;
         d3d_rt_sync_state(d);
         d3d_rt_flush();
         void_log("[resize] Castaway retained displayed frame during UI reset");
@@ -530,9 +616,23 @@ static int defer_ui_resize_present(d3d_device *d)
     return 0;
 }
 
+static int defer_scene_start_present(d3d_device *d)
+{
+    int hold = scene_start.device == d && scene_start.candidate && scene_has_retained_frame(d) &&
+        !scene_start.content && scene_start.skipped < 12 && void_monotonic_ns() < scene_start.deadline &&
+        !(void_audio_pause_state() & 1) && s2_ui_scene_hold_allowed();
+    scene_start.candidate = scene_start.content = 0;
+    if (!hold) return 0;
+    ++scene_start.skipped;
+    d3d_rt_sync_state(d);
+    d3d_rt_flush();
+    return 1;
+}
+
 void d3d_present(d3d_device *d)
 {
     if (defer_ui_resize_present(d)) return;
+    if (defer_scene_start_present(d)) return;
     static uint64_t frame_start;
     uint64_t now = void_monotonic_ns();
     if (frame_start) s2_load_present(now - frame_start);
@@ -544,7 +644,11 @@ void d3d_present(d3d_device *d)
     d3d_rt_sync_state(d);
     struct timespec cpu;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
-    present_args a = { (uint64_t)cpu.tv_sec * 1000000000ull + (uint64_t)cpu.tv_nsec, void_lock_wait_ns(), 0, 0 };
+    present_args a = { .game_cpu_ns = (uint64_t)cpu.tv_sec * 1000000000ull + (uint64_t)cpu.tv_nsec,
+        .game_wait_ns = void_lock_wait_ns(), .owner = d, .surface = scene_surface_current() };
+    pthread_mutex_lock(&scene_present_lock);
+    a.generation = scene_present.generation;
+    pthread_mutex_unlock(&scene_present_lock);
     d3d_rt_wait_stats(&a.syncs, &a.rt_wait_ns);
     {
         /* Buffer upload volume, every 300 frames. */
@@ -565,6 +669,9 @@ void d3d_present(d3d_device *d)
     d3d_rt_call(run_present, &a, sizeof a);
     d3d_rt_flush();
     ++d->frame;
+    if (scene_start.device != d) memset(&scene_start, 0, sizeof scene_start);
+    scene_start.device = d;
+    scene_start.skipped = 0;
 #ifdef VOID_HAS_CASTAWAY
     if (s2_is_castaway())
         s2_window_present(&s2_cs_window_binding, &s2_cs_window_state, d->frame);
@@ -748,6 +855,7 @@ static void run_blit(void *args)
 void d3d_blit(d3d_device *d, d3d_surface *src, const uint32_t *sr, d3d_surface *dst, const uint32_t *dr, uint32_t filter)
 {
     if (d) d3d_rt_sync_state(d);
+    if (scene_start.candidate && !s2_ui_drawing()) scene_start.content = 1;
     blit_args a = { src, dst, { sr[0], sr[1], sr[2], sr[3] }, { dr[0], dr[1], dr[2], dr[3] }, filter };
     d3d_rt_call(run_blit, &a, sizeof a);
 }
@@ -777,6 +885,7 @@ COM_METHOD(dev, ColorFill, 4)
     a.s = s;
     read_rect(ARG(2), s, a.r);
     a.color = ARG(3);
+    if (scene_start.candidate && !s2_ui_drawing()) scene_start.content = 1;
     d3d_rt_sync_state(DEV);
     d3d_rt_call(run_fill, &a, sizeof a);
     return D3D_OK;
@@ -876,6 +985,15 @@ COM_METHOD(dev, Clear, 7)
         memcpy(rects, GPTR(ARG(2)), 16u * count);
         if (a->ui_scale > 1.0f) for (uint32_t i = 0; i < count * 4; ++i)
             rects[i] = (uint32_t)(int32_t)((int32_t)rects[i] * a->ui_scale + .5f);
+    }
+    if ((a->flags & 1u) && d->rt[0] == d->backbuffer) {
+        if (a->ui_scale == 1.0f && count == 1 && !(a->color & 0x00FFFFFFu) &&
+            s2_ui_scene_clear_rect((uint32_t *)(a + 1))) scene_start_clear(d);
+        else {
+            /* Any other backbuffer color clear is authored content, including count=0. */
+            scene_start.candidate = 0;
+            scene_start.content = 1;
+        }
     }
     d3d_rt_commit();
     return D3D_OK;
@@ -1263,6 +1381,7 @@ static void record_draw(d3d_device *d, uint32_t primitive, uint32_t start_vertex
     uint8_t *p = (uint8_t *)d3d_rt_begin(run_draw, head + ALIGN16(vertex_bytes) + index_bytes);
     draw_args a = { primitive, start_vertex, vertex_count, prim_count, (uint32_t)indexed, base_vertex, start_index, min_index,
                     up_stride, (uint32_t)up_index32, vertex_bytes, index_bytes, (uint32_t)s2_ui_drawing(), 1.0f, {0,0,0} };
+    if (scene_start.candidate && prim_count && !a.ui) scene_start.content = 1;
     if (s2_is_castaway() && a.ui && d->rt[0] == d->backbuffer) a.ui_scale = (float)s2_ui_factor();
     s2_touch_camera_projection(a.projection);
     memcpy(p, &a, sizeof a);
@@ -1610,6 +1729,8 @@ uint32_t d3d_swapchain_create(d3d_device *dev);
 static void device_destroy(void_com_object *o)
 {
     d3d_device *dev = (d3d_device *)o;
+    scene_present_reset();
+    if (scene_start.device == dev) memset(&scene_start, 0, sizeof scene_start);
     void_log("[d3d9] device released after %u frames", dev->frame);
     for (int i = 0; i < 4; ++i) bind_surface(&dev->rt[i], NULL);
     bind_surface(&dev->ds, NULL);
@@ -1640,6 +1761,7 @@ uint32_t d3d_device_create(uint32_t d3d9, uint32_t window, uint32_t behavior, ui
     d3d_rt_sync(run_gl_init, &gl_ok);
     if (!gl_ok) return D3DERR_NOTAVAILABLE;
     d3d_device *dev = (d3d_device *)calloc(1, sizeof *dev);
+    scene_present_reset();
     dev->d3d9 = d3d9;
     dev->window = window;
     dev->behavior = behavior;

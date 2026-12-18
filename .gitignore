@@ -1,0 +1,25 @@
+# Original copyrighted game files & user data (NEVER commit)
+original/
+port.json
+*.exe
+*.dll
+*.package
+*.zip
+*.zmi
+
+# Generated C code & build outputs
+generated/
+build/
+*.ipa
+*.app
+*.o
+*.a
+
+# Prebuilt third-party binaries (fetched via tools/fetch_angle_ios.sh)
+ios/third_party/
+
+# Tooling & OS
+.venv/
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,94 @@
+diff --git a/profiles/mojoshader_profile_glsl.c b/profiles/mojoshader_profile_glsl.c
+index 319e3cb..03d1f5f 100644
+--- a/profiles/mojoshader_profile_glsl.c
++++ b/profiles/mojoshader_profile_glsl.c
+@@ -1668,9 +1668,20 @@ void emit_GLSL_ABS(Context *ctx)
+ 
+ void emit_GLSL_NRM(Context *ctx)
+ {
+-    char src0[64]; make_GLSL_srcarg_string_masked(ctx, 0, src0, sizeof (src0));
+-    char code[128];
+-    make_GLSL_destarg_assign(ctx, code, sizeof (code), "normalize(%s)", src0);
++    /* nrm (ps and vs): 1/length(src.xyz) scales every written dest component,
++     * including w. src.w is never part of the length. A zero xyz length uses
++     * FLT_MAX. Writemask, swizzle, source
++     * modifier and saturate stay with the shared src/dest helpers. */
++    char src3[64];
++    char srcm[64];
++    char lenname[32];
++    char code[256];
++    make_GLSL_srcarg_string_vec3(ctx, 0, src3, sizeof (src3));
++    make_GLSL_srcarg_string_masked(ctx, 0, srcm, sizeof (srcm));
++    snprintf(lenname, sizeof (lenname), "nrmlen%u", (unsigned) buffer_size(ctx->output));
++    output_line(ctx, "float %s = dot(%s, %s);", lenname, src3, src3);
++    make_GLSL_destarg_assign(ctx, code, sizeof (code),
++        "(%s * ((%s == 0.0) ? 3.402823466e38 : inversesqrt(%s)))", srcm, lenname, lenname);
+     output_line(ctx, "%s", code);
+ } // emit_GLSL_NRM
+ 
+@@ -1801,7 +1812,32 @@ void emit_GLSL_DEFI(Context *ctx)
+     pop_output(ctx);
+ } // emit_GLSL_DEFI
+ 
+-EMIT_GLSL_OPCODE_UNIMPLEMENTED_FUNC(TEXCRD)
++void emit_GLSL_TEXCRD(Context *ctx)
++{
++    /* ps_1_1..1_3 TEXCOORD reads the original interpolator, clamps XYZ,
++     * and sets W to one. ps_1_4 TEXCRD has different, unsupported semantics.
++     * https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/texcoord---ps */
++    if (shader_version_atleast(ctx, 1, 4))
++    {
++        fail(ctx, "TEXCRD unimplemented in glsl profile");
++        return;
++    }
++    const DestArgInfo *dst = &ctx->dest_arg;
++    if (dst->regtype != REG_TYPE_TEXTURE || dst->regnum >= 4 ||
++        !writemask_xyzw(dst->writemask) || dst->result_mod || dst->result_shift)
++    {
++        fail(ctx, "Invalid ps_1_x TEXCOORD destination");
++        return;
++    }
++    char target[64], coord[64];
++    get_GLSL_destarg_varname(ctx, target, sizeof (target));
++    snprintf(coord, sizeof (coord), "gl_TexCoord[%d]", dst->regnum);
++#if SUPPORT_PROFILE_GLSLES
++    if (support_glsles(ctx))
++        snprintf(coord, sizeof (coord), "io_%d_%d", MOJOSHADER_USAGE_TEXCOORD, dst->regnum);
++#endif
++    output_line(ctx, "%s = vec4(clamp(%s.xyz, vec3(0.0), vec3(1.0)), 1.0);", target, coord);
++} // emit_GLSL_TEXCRD
+ 
+ void emit_GLSL_TEXKILL(Context *ctx)
+ {
+@@ -2202,8 +2238,29 @@ void emit_GLSL_TEXM3X3VSPEC(Context *ctx)
+ 
+ void emit_GLSL_EXPP(Context *ctx)
+ {
+-    // !!! FIXME: msdn's asm docs don't list this opcode, I'll have to check the driver documentation.
+-    emit_GLSL_EXP(ctx);  // I guess this is just partial precision EXP?
++    if (!shader_is_vertex(ctx) || shader_version_atleast(ctx, 2, 0))
++    {
++        emit_GLSL_EXP(ctx);
++        return;
++    } // if
++
++    /* vs_1_1 EXPP is a vector operation, not replicated exp2: its y lane
++     * is the fractional part. Old HLSL compilers use that lane to reduce
++     * trigonometric arguments (including The Sims 2's water waves).
++     * Snapshot the scalar before writing any lanes, including aliased dst. */
++    char src0[64]; make_GLSL_srcarg_string_scalar(ctx, 0, src0, sizeof (src0));
++    char mask[5];
++    int n = 0;
++    for (int i = 0; i < 4; i++)
++        if (ctx->dest_arg.writemask & (1 << i)) mask[n++] = "xyzw"[i];
++    mask[n] = '\0';
++    char code[256];
++    output_line(ctx, "{"); ctx->indent++;
++    output_line(ctx, "float expp_v = %s;", src0);
++    make_GLSL_destarg_assign(ctx, code, sizeof (code),
++        "vec4(exp2(floor(expp_v)), fract(expp_v), exp2(expp_v), 1.0).%s", mask);
++    output_line(ctx, "%s", code);
++    ctx->indent--; output_line(ctx, "}");
+ } // emit_GLSL_EXPP
+ 
+ void emit_GLSL_LOGP(Context *ctx)

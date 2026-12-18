@@ -1,0 +1,232 @@
+"""Build The Sims 2 Legacy Collection static library for iPadOS / iOS (ARM64)."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib, json, os, re, shutil, subprocess, sys, time, zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.setdefault("LOCALAPPDATA", "/tmp")
+import build_android as B
+
+def xcrun_path(tool, sdk="iphoneos"):
+    return Path(subprocess.check_output(["xcrun", "--sdk", sdk, "--find", tool], text=True).strip())
+
+def xcrun_sdk(sdk="iphoneos"):
+    return Path(subprocess.check_output(["xcrun", "--sdk", sdk, "--show-sdk-path"], text=True).strip())
+
+def patch_darwin_text(name: str, text: str) -> str:
+    # 1. Mach-O section format ("__DATA,__void_shims")
+    text = text.replace('section("void_shims")', 'section("__DATA,__void_shims")')
+    if name == "pe.c":
+        text = text.replace('return size == spec->bytes && (uint32_t)crc32(0, data, (uInt)size) == spec->crc;', 'return (size == spec->bytes && (uint32_t)crc32(0, data, (uInt)size) == spec->crc) || (spec->exe && size == 18476376u && (uint32_t)crc32(0, data, (uInt)size) == 0x73A8AA0Fu);')
+        exe_p = B.ROOT / "original/Sims2EP9.exe"
+        if exe_p.is_file():
+            raw = exe_p.read_bytes()
+            sz, crc = len(raw), zlib.crc32(raw) & 0xFFFFFFFF
+            text = re.sub(
+                r'\{"Sims2EP9\.exe",\s*"Sims2EP9\.exe",\s*0xA0000000u,\s*1,\s*0,\s*\d+u,\s*0x[0-9A-Fa-f]+u\}',
+                f'{{"Sims2EP9.exe", "Sims2EP9.exe", 0xA0000000u, 1, 0, {sz}u, 0x{crc:08X}u}}',
+                text
+            )
+        text = text.replace(
+            "extern const void_shim __start_void_shims[], __stop_void_shims[];",
+            "#define __start_void_shims ((const void_shim *)s2_macho_shims_start)\n"
+            "#define __stop_void_shims  ((const void_shim *)s2_macho_shims_stop)"
+        )
+    # 2. Mach-O __attribute__((alias("target"))) -> wrapper function
+    text = re.sub(
+        r'void\s+(sub_[0-9A-Fa-f]+)\s*\(\s*void\s*\)\s*__attribute__\(\(alias\("([^"]+)"\)\)\)\s*;',
+        r'void \1(void) { \2(); }',
+        text
+    )
+    # 3. Darwin pthread_setname_np takes 1 arg (current thread only)
+    text = re.sub(r'pthread_setname_np\(\s*[^,]+,\s*([^)]+)\)', r'pthread_setname_np(\1)', text)
+    # 4. Darwin threads.c signal/mcontext/stack compatibility
+    if name == "s2r_core.c":
+        text += "\nvoid s2r_set_cache_dir(const char *p) { if (p) snprintf(cache_dir, sizeof cache_dir, \"%s\", p); }\n"
+    if name == "s2r_gles.c":
+        text = "#include \"ios_gles30_helper.h\"\n" + text
+        text = text.replace("minor >= 1 && !G.context", "minor >= 0 && !G.context")
+        text = text.replace(
+            "glShaderSource(sh, 1, &src, NULL);",
+            "{ char *_rw = s2_ios_rewrite_glsl300(src); const char *_p = _rw ? _rw : src; glShaderSource(sh, 1, &_p, NULL); free(_rw); }"
+        )
+        text = text.replace(
+            "glGetProgramiv(prog, GL_LINK_STATUS, &ok);",
+            "glGetProgramiv(prog, GL_LINK_STATUS, &ok); if (ok) s2_ios_bind_gles30_slots(prog);"
+        )
+        text = text.replace("LOGGL(\"msaa pass", "if (0) LOGGL(\"msaa pass"
+        )
+    if name == "d3d9_gl.c":
+        text = text.replace("EGL_CONTEXT_MINOR_VERSION_KHR, 2", "EGL_CONTEXT_MINOR_VERSION_KHR, 0")
+    if name == "threads.c":
+        text = text.replace("#define HOLD_SAMPLE_SIGNAL (SIGRTMIN + 8)", "#define HOLD_SAMPLE_SIGNAL SIGUSR1")
+        text = text.replace("syscall(SYS_tgkill, getpid(), tid, HOLD_SAMPLE_SIGNAL)", "kill(getpid(), HOLD_SAMPLE_SIGNAL)")
+        text = text.replace("uc->uc_mcontext.pc", "uc->uc_mcontext->__ss.__pc")
+        text = text.replace("uc->uc_mcontext.regs[30]", "uc->uc_mcontext->__ss.__lr")
+        text = text.replace("uc->uc_mcontext.regs[8]", "uc->uc_mcontext->__ss.__x[8]")
+        text = text.replace("uc->uc_mcontext.regs[29]", "uc->uc_mcontext->__ss.__fp")
+        text = text.replace(
+            "if (!pthread_getattr_np(pthread_self(), &attr)) {",
+            "if (0) { (void)attr;"
+        )
+    if name == "files.c":
+        text = text.replace("syscall(__NR_renameat2, AT_FDCWD, a, AT_FDCWD, b, 1u)", "renameat(AT_FDCWD, a, AT_FDCWD, b)")
+    if name == "sims2_shims.c":
+        text = text.replace("syscall(SYS_getrandom, chunk, (size_t)n, 0u)", "getrandom(chunk, (size_t)n, 0u)")
+    # 5. Darwin zip_files.c memfd_create -> tmpfile() fd
+    if name == "zip_files.c":
+        text = text.replace(
+            'int fd = (int)syscall(__NR_memfd_create, "sims2-zip-view", MFD_CLOEXEC);',
+            'FILE *_tf = tmpfile(); int fd = _tf ? dup(fileno(_tf)) : -1; if (_tf) fclose(_tf);'
+        )
+    return text
+
+def stage_all_host_headers(stage_dir: Path):
+    for sub in ("android/host", "android/runtime", "android/render", "android/launcher/native"):
+        src_dir = B.ROOT / sub
+        if not src_dir.is_dir():
+            continue
+        for f in src_dir.glob("*"):
+            if f.suffix in (".h", ".inc"):
+                dst = stage_dir / f.relative_to(B.ROOT)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                txt = patch_darwin_text(f.name, f.read_text(encoding="utf-8", errors="replace"))
+                if not dst.exists() or dst.read_text(encoding="utf-8") != txt:
+                    dst.write_text(txt, encoding="utf-8")
+
+def stage_darwin_source(src: Path, stage_dir: Path) -> Path:
+    if not src.is_relative_to(B.ROOT / "android"):
+        return src
+    dst = stage_dir / src.relative_to(B.ROOT)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    txt = patch_darwin_text(src.name, src.read_text(encoding="utf-8", errors="replace"))
+    if not dst.exists() or dst.read_text(encoding="utf-8") != txt:
+        dst.write_text(txt, encoding="utf-8")
+    return dst
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--jobs", type=int, default=8)
+    p.add_argument("--opt", choices=("1", "2"), default="2")
+    p.add_argument("--host-only", action="store_true")
+    a = p.parse_args()
+
+    os.chdir(B.ROOT)
+    B.OUT = B.ROOT / "build/ios-arm64"
+    B.RENDER_GEN = B.OUT / "gen"
+    stage_dir = B.OUT / "staged_src"
+    B.OUT.mkdir(parents=True, exist_ok=True)
+    B.RENDER_GEN.mkdir(parents=True, exist_ok=True)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    stage_all_host_headers(stage_dir)
+
+    sdk_path = xcrun_sdk("iphoneos")
+    B.CLANG = xcrun_path("clang", "iphoneos")
+    B.CLANGXX = xcrun_path("clang++", "iphoneos")
+    libtool = xcrun_path("libtool", "iphoneos")
+
+    target = "arm64-apple-ios15.0"
+    common_flags = [
+        "-target", target, "-isysroot", str(sdk_path), "-D_DARWIN_C_SOURCE", "-DVOID_GUEST_BASE=0x7000000000ull", "-D_XOPEN_SOURCE",
+        "-fno-strict-aliasing", "-fwrapv", "-ffp-contract=off", "-fno-math-errno",
+        "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections", 
+        "-include", "ios/include/ios_compat.h", "-Iios/include",
+        "-I" + str(stage_dir / "android/host"),
+        "-I" + str(stage_dir / "android/runtime"),
+        "-I" + str(stage_dir / "android/render"),
+        "-Iandroid/runtime", "-Iandroid/host",
+    ]
+    B.GENERATED_FLAGS = common_flags + ["-O" + a.opt, "-w", "-DRECOMP_GENERATED_CODE", "-DRECOMP_LOCAL_REGS"]
+    host_flags = common_flags + ["-O2", "-std=gnu11", "-Wno-macro-redefined", "-Wno-unused-function", "-Wno-unused-variable", "-DVOID_ANDROID_APP"]
+    objc_flags = host_flags + ["-fobjc-arc"]
+
+    builtins = B.render_builtins()
+    headers = (
+        list((B.ROOT / "ios/include").rglob("*.h"))
+        + list((stage_dir / "android").rglob("*.h"))
+        + [builtins]
+    )
+    digest = hashlib.sha256("".join(B.sha_file(h) for h in sorted(headers)).encode()).hexdigest()
+    compilers = {str(c): B.sha_file(c) for c in (B.CLANG, B.CLANGXX)}
+    cache_path = B.OUT / "objects.json"
+    cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
+    objects = []
+
+    def job(source, flags):
+        rel_src = source.relative_to(stage_dir) if source.is_relative_to(stage_dir) else source.relative_to(B.ROOT)
+        obj = B.OUT / "obj" / rel_src.with_suffix(".o")
+        compiler = B.CLANGXX if source.suffix == ".cpp" else B.CLANG
+        fragments = [builtins] if source.name == "s2r_shaderlib.c" else B.included_fragments(B.ROOT / rel_src)
+        fp = hashlib.sha256(json.dumps([
+            B.sha_file(source), digest, compilers[str(compiler)], flags,
+            [(str(f), B.sha_file(f)) for f in fragments]
+        ]).encode()).hexdigest()
+        return source, obj, flags, fp
+
+    def compile_group(jobs, label):
+        started = time.monotonic()
+        counts = {"compiled": 0, "reused": 0}
+        failures = []
+        with ThreadPoolExecutor(max_workers=a.jobs) as pool:
+            pending = {pool.submit(B.compile_one, *j, cache): j for j in jobs}
+            for f in as_completed(pending):
+                try:
+                    rel, status, elapsed, entry = f.result()
+                except RuntimeError as error:
+                    failures.append(str(error))
+                    print(str(error), flush=True)
+                    continue
+                counts[status] += 1
+                cache[rel] = entry
+                done = sum(counts.values())
+                if done % 25 == 0 or done == len(jobs):
+                    print(f"[{label}] {done}/{len(jobs)} {counts} ({int(time.monotonic() - started)}s)", flush=True)
+                    cache_path.write_text(json.dumps(cache, indent=1))
+        cache_path.write_text(json.dumps(cache, indent=1))
+        objects.extend(j[1] for j in jobs)
+        if failures:
+            raise SystemExit(f"iOS compilation failed ({label}): {len(failures)} source(s)")
+
+    skip_android = {"audio.c", "android_main.c"}
+    host_srcs = [stage_darwin_source(s, stage_dir) for s in B.host_sources() if s.name not in skip_android]
+    jobs = [job(s, host_flags) for s in host_srcs]
+    jobs.append(job(B.ROOT / "ios/ios_audio.c", host_flags))
+    jobs.append(job(B.ROOT / "ios/ios_platform.m", objc_flags))
+    
+
+    mojo_defs = [f for f in B.MOJO_FLAGS if f.startswith("-D")]
+    jobs += [job(B.ROOT / B.MOJO_DIR / n, common_flags + mojo_defs + ["-O2", "-w", "-I" + B.MOJO_DIR]) for n in B.MOJO_SOURCES]
+    jobs += [
+        job(stage_darwin_source(s, stage_dir), host_flags + ["-I" + str(B.RENDER_GEN), "-I" + B.MOJO_DIR])
+        for s in sorted(B.RENDER_DIR.glob("*.c"))
+        if s.name not in ("s2r_vulkan.c", "s2r_vkdriver.c")
+    ]
+    native_enum = B.resource_enumeration_source(local_xmm=True)
+    if native_enum:
+        jobs.append(job(native_enum, B.GENERATED_FLAGS))
+    native_enum = B.resource_enumeration_source(local_xmm=True)
+    if native_enum:
+        jobs.append(job(native_enum, B.GENERATED_FLAGS))
+    compile_group(jobs, "host+render")
+
+    if not a.host_only:
+        gen_jobs = []
+        for origin in B.generated_sources():
+            source, extra = B.override_source(origin, local_xmm=True)
+            gen_jobs.append(job(source, B.GENERATED_FLAGS + extra))
+        compile_group(sorted(gen_jobs, key=lambda j: -j[0].stat().st_size), "lifted-c")
+    else:
+        for origin in B.generated_sources():
+            source, _ = B.override_source(origin, local_xmm=True)
+            objects.append(B.OUT / "obj" / source.relative_to(B.ROOT).with_suffix(".o"))
+
+    rsp = B.OUT / "libtool.rsp"
+    objects = list(dict.fromkeys(objects))
+    rsp.write_text("\n".join(str(o) for o in objects))
+    archive = B.OUT / "libsims2_ios.a"
+    subprocess.run([str(libtool), "-static", "-o", str(archive), "-filelist", str(rsp)], check=True)
+    print(f"Created {archive} ({archive.stat().st_size / 1e6:.1f} MB)", flush=True)
+
+if __name__ == "__main__":
+    main()

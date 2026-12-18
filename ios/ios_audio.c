@@ -1,0 +1,173 @@
+#include "host.h"
+#include <AudioToolbox/AudioToolbox.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FIFO_FRAMES 16384u
+#define FIFO_MASK   (FIFO_FRAMES - 1u)
+#define BUFFER_COUNT 3
+#define BUFFER_FRAMES 1024u
+
+static AudioQueueRef aq;
+static AudioQueueBufferRef aq_buffers[BUFFER_COUNT];
+static uint32_t sample_rate = 48000;
+static uint32_t fifo_guest_addr = 0;
+static _Atomic uint32_t fifo_read_idx = 0;
+static _Atomic uint32_t fifo_write_idx = 0;
+static _Atomic int running = 0;
+static _Atomic int urgent_set = 0;
+static pthread_mutex_t wait_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wait_cond = PTHREAD_COND_INITIALIZER;
+
+static inline uint32_t fifo_avail(void) {
+    uint32_t w = atomic_load_explicit(&fifo_write_idx, memory_order_acquire);
+    uint32_t r = atomic_load_explicit(&fifo_read_idx, memory_order_acquire);
+    return w - r;
+}
+
+static void aq_callback(void *user, AudioQueueRef queue, AudioQueueBufferRef buf) {
+    (void)user;
+    int16_t *dst = (int16_t *)buf->mAudioData;
+    uint32_t frames_needed = BUFFER_FRAMES;
+    uint32_t r = atomic_load_explicit(&fifo_read_idx, memory_order_relaxed);
+    uint32_t w = atomic_load_explicit(&fifo_write_idx, memory_order_acquire);
+    uint32_t avail = w - r;
+    uint32_t to_copy = avail < frames_needed ? avail : frames_needed;
+
+    if (to_copy > 0 && fifo_guest_addr != 0) {
+        int16_t *src_base = (int16_t *)&MEM8(fifo_guest_addr);
+        for (uint32_t i = 0; i < to_copy; ++i) {
+            uint32_t idx = (r + i) & FIFO_MASK;
+            dst[i * 2]     = src_base[idx * 2];
+            dst[i * 2 + 1] = src_base[idx * 2 + 1];
+        }
+        atomic_store_explicit(&fifo_read_idx, r + to_copy, memory_order_release);
+    }
+    if (to_copy < frames_needed) {
+        memset(dst + to_copy * 2, 0, (frames_needed - to_copy) * 4);
+    }
+    buf->mAudioDataByteSize = frames_needed * 4;
+    if (atomic_load(&running)) {
+        AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
+        pthread_cond_signal(&wait_cond);
+    }
+}
+
+void void_audio_log_start(void) {}
+
+uint32_t void_audio_open(uint32_t min_rate, uint32_t max_rate) {
+    void_blocking_begin();
+    void_audio_close();
+    sample_rate = 48000;
+    if (sample_rate < min_rate) sample_rate = min_rate;
+    if (sample_rate > max_rate) sample_rate = max_rate;
+
+    if (!fifo_guest_addr) {
+        fifo_guest_addr = void_galloc(FIFO_FRAMES * 4u);
+    }
+    atomic_store(&fifo_read_idx, 0);
+    atomic_store(&fifo_write_idx, 0);
+
+    AudioStreamBasicDescription fmt = {0};
+    fmt.mSampleRate = (Float64)sample_rate;
+    fmt.mFormatID = kAudioFormatLinearPCM;
+    fmt.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
+    fmt.mBytesPerPacket = 4;
+    fmt.mFramesPerPacket = 1;
+    fmt.mBytesPerFrame = 4;
+    fmt.mChannelsPerFrame = 2;
+    fmt.mBitsPerChannel = 16;
+
+    if (AudioQueueNewOutput(&fmt, aq_callback, NULL, NULL, NULL, 0, &aq) != noErr) {
+        void_log("[audio] CoreAudio AudioQueueNewOutput failed");
+        void_blocking_end();
+        return 0;
+    }
+    atomic_store(&running, 1);
+    for (int i = 0; i < BUFFER_COUNT; ++i) {
+        AudioQueueAllocateBuffer(aq, BUFFER_FRAMES * 4, &aq_buffers[i]);
+        memset(aq_buffers[i]->mAudioData, 0, BUFFER_FRAMES * 4);
+        aq_buffers[i]->mAudioDataByteSize = BUFFER_FRAMES * 4;
+        AudioQueueEnqueueBuffer(aq, aq_buffers[i], 0, NULL);
+    }
+    AudioQueueStart(aq, NULL);
+    void_log("[audio] CoreAudio opened at %u Hz", sample_rate);
+    void_blocking_end();
+    return sample_rate;
+}
+
+void void_audio_close(void) {
+    if (!aq) return;
+    atomic_store(&running, 0);
+    pthread_cond_broadcast(&wait_cond);
+    AudioQueueStop(aq, true);
+    AudioQueueDispose(aq, true);
+    aq = NULL;
+}
+
+int void_audio_wait(uint32_t timeout_ms) {
+    void_blocking_begin();
+    if (!atomic_exchange(&urgent_set, 1)) {
+        void_machine_urgent(1);
+    }
+    if (!atomic_load(&running)) {
+        usleep(10000);
+        void_blocking_end();
+        return 0;
+    }
+    if (fifo_avail() < 2048u) {
+        void_blocking_end();
+        return 1;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += timeout_ms / 1000;
+    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&wait_lock);
+    pthread_cond_timedwait(&wait_cond, &wait_lock, &ts);
+    pthread_mutex_unlock(&wait_lock);
+    void_blocking_end();
+    return void_audio_want() > 0 ? 1 : 0;
+}
+
+uint32_t void_audio_want(void) {
+    uint32_t high_water = 4096u;
+    uint32_t avail = fifo_avail();
+    if (avail >= high_water) return 0;
+    return (high_water - avail) & ~15u;
+}
+
+uint32_t void_audio_region(uint32_t *guest, uint32_t frames) {
+    uint32_t w = atomic_load_explicit(&fifo_write_idx, memory_order_relaxed);
+    uint32_t r = atomic_load_explicit(&fifo_read_idx, memory_order_acquire);
+    uint32_t free_frames = FIFO_FRAMES - (w - r);
+    if (frames > free_frames) frames = free_frames;
+    uint32_t idx = w & FIFO_MASK;
+    uint32_t contig = FIFO_FRAMES - idx;
+    if (frames > contig) frames = contig;
+    if (guest) *guest = fifo_guest_addr + idx * 4u;
+    return frames;
+}
+
+void void_audio_commit(uint32_t frames) {
+    uint32_t w = atomic_load_explicit(&fifo_write_idx, memory_order_relaxed);
+    atomic_store_explicit(&fifo_write_idx, w + frames, memory_order_release);
+}
+
+uint32_t void_audio_pending_ms(void) {
+    return (fifo_avail() * 1000u) / (sample_rate ? sample_rate : 48000u);
+}
+
+void void_audio_wake(void) {
+    pthread_cond_broadcast(&wait_cond);
+}
+
+void void_audio_blocked_by(uint32_t owner, uint64_t ns) { (void)owner; (void)ns; }
+void void_audio_producer_stopped(void) {}
+int __llvm_profile_write_file(void) { return 0; }
+void s2_cs_bc1_enable(int enable) { (void)enable; }
+void s2_cs_targets_reset_cost(void) {}

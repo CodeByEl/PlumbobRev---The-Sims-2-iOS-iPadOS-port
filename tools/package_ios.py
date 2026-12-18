@@ -1,4 +1,4 @@
-"""Link libsims2_ios.a with ANGLE (Metal) and package clean Sims2.ipa for iPadOS."""
+"""Link libsims2_ios.a with ANGLE (Metal) and package clean The_Sims_2_iOS_Lite_v1.0.0.ipa for iPadOS."""
 import os, plistlib, shutil, subprocess, sys
 from pathlib import Path
 
@@ -97,7 +97,7 @@ def main():
     for item in [app_dir / "Frameworks/libEGL.framework", app_dir / "Frameworks/libGLESv2.framework", app_dir]:
         subprocess.run(["codesign", "--force", "--sign", "-", str(item)], check=False)
 
-    ipa = OUT / "Sims2.ipa"
+    ipa = OUT / "The_Sims_2_iOS_Lite_v1.0.0.ipa"
     if ipa.exists():
         ipa.unlink()
     subprocess.run(["zip", "-qry", str(ipa), "Payload"], cwd=OUT, check=True)

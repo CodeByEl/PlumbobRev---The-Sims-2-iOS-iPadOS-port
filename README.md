@@ -62,7 +62,7 @@ Tested across multiple neighborhoods and live lots in full native Retina resolut
 
 ## Installation (iPad / iPhone)
 
-1. Sideload `Sims2.ipa` via **Xcode**, **Sideloadly**, **AltStore**, **SideStore**, **Feather**, or **TrollStore**.
+1. Sideload `The_Sims_2_iOS_Lite_v1.0.0.ipa` via **Xcode**, **Sideloadly**, **AltStore**, **SideStore**, **Feather**, or **TrollStore**.
 2. Launch **The Sims 2** once so iPadOS creates its `Files` app directory.
 3. Open **Files -> On My iPad -> The Sims 2 -> Sims2/** and copy:
    - `game.zip` and `game.zmi` into `Sims2/`

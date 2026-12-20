@@ -47,7 +47,7 @@ def patch_darwin_text(name: str, text: str) -> str:
             "void_log(\"[void] unsupported image %s: restore the matching Legacy Collection 2025 images\", m->name);",
             "void_log(\"[void] unsupported image %s (got size=%zu crc=0x%08X, expected size=%u crc=0x%08X): restore the matching Legacy Collection 2025 images\", m->name, file_size, (uint32_t)crc32(0, file, (uInt)file_size), spec->bytes, spec->crc);"
         )
-        text = text.replace('return size == spec->bytes && (uint32_t)crc32(0, data, (uInt)size) == spec->crc;', 'return (size == spec->bytes && (uint32_t)crc32(0, data, (uInt)size) == spec->crc) || (spec->exe && size == 18476376u && (uint32_t)crc32(0, data, (uInt)size) == 0x73A8AA0Fu);')
+        text = text.replace('return size == spec->bytes && (uint32_t)crc32(0, data, (uInt)size) == spec->crc;', 'return (size == spec->bytes && (uint32_t)crc32(0, data, (uInt)size) == spec->crc) || (spec->exe && size == 18476376u && (uint32_t)crc32(0, data, (uInt)size) == 0x73A8AA0Fu) || (spec->exe && size == 18662696u && (uint32_t)crc32(0, data, (uInt)size) == 0xA7375602u);')
         text = text.replace(
             "extern const void_shim __start_void_shims[], __stop_void_shims[];",
             "#define __start_void_shims ((const void_shim *)s2_macho_shims_start)\n"

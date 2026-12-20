@@ -44,6 +44,11 @@ def patch_darwin_text(name: str, text: str) -> str:
         )
     if name == "pe.c":
         text = text.replace(
+            "m->entry = entry_rva ? image_base + entry_rva : 0;",
+            "m->entry = entry_rva ? image_base + entry_rva : 0;\n    if (spec->exe && m->entry != 0xA08248A3u) {\n        void_log(\"[void] overriding SteamStub entry %08X -> %08X\", m->entry, 0xA08248A3u);\n        m->entry = 0xA08248A3u;\n    }",
+            1
+        )
+        text = text.replace(
             "void_log(\"[void] unsupported image %s: restore the matching Legacy Collection 2025 images\", m->name);",
             "void_log(\"[void] unsupported image %s (got size=%zu crc=0x%08X, expected size=%u crc=0x%08X): restore the matching Legacy Collection 2025 images\", m->name, file_size, (uint32_t)crc32(0, file, (uInt)file_size), spec->bytes, spec->crc);"
         )

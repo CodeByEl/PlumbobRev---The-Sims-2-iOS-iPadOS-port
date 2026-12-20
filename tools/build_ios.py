@@ -17,17 +17,37 @@ def xcrun_sdk(sdk="iphoneos"):
 def patch_darwin_text(name: str, text: str) -> str:
     # 1. Mach-O section format ("__DATA,__void_shims")
     text = text.replace('section("void_shims")', 'section("__DATA,__void_shims")')
+    if name == "recomp_types.h":
+        text = text.replace(
+            "#define ADDR(va)     ((uintptr_t)(uint32_t)(va) + (uintptr_t)VOID_GUEST_BASE)",
+            "#define ADDR(va)     ((uintptr_t)(uint32_t)(va) + (uintptr_t)g_mem_base)"
+        )
+        text = text.replace(
+            "#define GVA(p)       ((uint32_t)((uintptr_t)(p) - (uintptr_t)VOID_GUEST_BASE))",
+            "#define GVA(p)       ((uint32_t)((uintptr_t)(p) - (uintptr_t)g_mem_base))"
+        )
+    if name == "memory.c":
+        text = text.replace(
+            "if (fault < (uintptr_t)VOID_GUEST_BASE ||\n        fault >= (uintptr_t)VOID_GUEST_BASE + (uintptr_t)VOID_GUEST_SPAN) return 0;\n    *guest_va = (uint32_t)(fault - (uintptr_t)VOID_GUEST_BASE);",
+            "if (fault < (uintptr_t)g_mem_base ||\n        fault >= (uintptr_t)g_mem_base + (uintptr_t)VOID_GUEST_SPAN) return 0;\n    *guest_va = (uint32_t)(fault - (uintptr_t)g_mem_base);"
+        )
+        text = text.replace(
+            """    if (got != want) {
+        void_log("[void] guest window landed at %p instead of %p", got, want);
+        munmap(got, VOID_GUEST_SPAN);
+        return 0;
+    }""",
+            """    g_mem_base = (ptrdiff_t)(uintptr_t)got;
+    if (got != want) {
+        void_log("[void] guest window relocated dynamically to %p (requested %p)", got, want);
+    }"""
+        )
     if name == "pe.c":
+        text = text.replace(
+            "void_log(\"[void] unsupported image %s: restore the matching Legacy Collection 2025 images\", m->name);",
+            "void_log(\"[void] unsupported image %s (got size=%zu crc=0x%08X, expected size=%u crc=0x%08X): restore the matching Legacy Collection 2025 images\", m->name, file_size, (uint32_t)crc32(0, file, (uInt)file_size), spec->bytes, spec->crc);"
+        )
         text = text.replace('return size == spec->bytes && (uint32_t)crc32(0, data, (uInt)size) == spec->crc;', 'return (size == spec->bytes && (uint32_t)crc32(0, data, (uInt)size) == spec->crc) || (spec->exe && size == 18476376u && (uint32_t)crc32(0, data, (uInt)size) == 0x73A8AA0Fu);')
-        exe_p = B.ROOT / "original/Sims2EP9.exe"
-        if exe_p.is_file():
-            raw = exe_p.read_bytes()
-            sz, crc = len(raw), zlib.crc32(raw) & 0xFFFFFFFF
-            text = re.sub(
-                r'\{"Sims2EP9\.exe",\s*"Sims2EP9\.exe",\s*0xA0000000u,\s*1,\s*0,\s*\d+u,\s*0x[0-9A-Fa-f]+u\}',
-                f'{{"Sims2EP9.exe", "Sims2EP9.exe", 0xA0000000u, 1, 0, {sz}u, 0x{crc:08X}u}}',
-                text
-            )
         text = text.replace(
             "extern const void_shim __start_void_shims[], __stop_void_shims[];",
             "#define __start_void_shims ((const void_shim *)s2_macho_shims_start)\n"

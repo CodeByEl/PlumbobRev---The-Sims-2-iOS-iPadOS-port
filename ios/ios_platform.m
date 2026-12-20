@@ -157,7 +157,12 @@ static void start_game_once(void) {
                 setenv("PORT_MOUNT_FD_GAME", fdBuf, 1);
             }
         }
-        NSString *resPath = [fm fileExistsAtPath:[extRuntime stringByAppendingPathComponent:@"Sims2EP9.exe"]] ? extRuntime : bundleRuntime;
+        NSString *tsBinPath = [gamePath stringByAppendingPathComponent:@"EP9/TSBin"];
+        NSString *altBinPath = [baseSims stringByAppendingPathComponent:@"EP9/TSBin"];
+        NSString *resPath = extRuntime;
+        if ([fm fileExistsAtPath:[extRuntime stringByAppendingPathComponent:@"Sims2EP9.exe"]]) resPath = extRuntime;
+        else if ([fm fileExistsAtPath:[tsBinPath stringByAppendingPathComponent:@"Sims2EP9.exe"]]) resPath = tsBinPath;
+        else if ([fm fileExistsAtPath:[altBinPath stringByAppendingPathComponent:@"Sims2EP9.exe"]]) resPath = altBinPath;
         snprintf(g_game_dir, sizeof(g_game_dir), "%s", gamePath.UTF8String);
         snprintf(g_data_dir, sizeof(g_data_dir), "%s", dataPath.UTF8String);
         snprintf(g_images_dir, sizeof(g_images_dir), "%s", resPath.UTF8String);
@@ -284,4 +289,4 @@ static void start_game_once(void) {
 int main(int argc, char *argv[]) {
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass([Sims2AppDelegate class])); }
 }
-// build_stamp 1797551355
+// build_stamp 1797716299

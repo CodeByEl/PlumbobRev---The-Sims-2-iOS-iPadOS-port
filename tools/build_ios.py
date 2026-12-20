@@ -42,6 +42,16 @@ def patch_darwin_text(name: str, text: str) -> str:
         void_log("[void] guest window relocated dynamically to %p (requested %p)", got, want);
     }"""
         )
+    if name == "main.c":
+        text = text.replace(
+            "uint32_t entry = base + MEM32(base + MEM32(base + 0x3C) + 0x28);",
+            "uint32_t entry = base + MEM32(base + MEM32(base + 0x3C) + 0x28);\n"
+            "        if (base == 0xA0000000u && entry != 0xA08248A3u) {\n"
+            "            void_log(\"[void] main: overriding SteamStub entry %08X -> A08248A3\", entry);\n"
+            "            entry = 0xA08248A3u;\n"
+            "        }",
+            1
+        )
     if name == "pe.c":
         text = text.replace(
             "m->entry = entry_rva ? image_base + entry_rva : 0;",

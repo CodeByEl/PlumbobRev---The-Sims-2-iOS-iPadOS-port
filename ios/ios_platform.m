@@ -289,4 +289,4 @@ static void start_game_once(void) {
 int main(int argc, char *argv[]) {
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass([Sims2AppDelegate class])); }
 }
-// build_stamp 1797729488
+// build_stamp 1797734350

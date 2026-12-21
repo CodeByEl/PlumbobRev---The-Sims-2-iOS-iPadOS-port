@@ -20,6 +20,9 @@ static void pulse_key(uint32_t vk) {
 @property (nonatomic, assign) CGPoint pan2LastNorm;
 @property (nonatomic, assign) CGFloat initialPinchDist;
 @property (nonatomic, assign) CGFloat lastPinchDist;
+@property (nonatomic, assign) BOOL pan1Engaged;
+@property (nonatomic, assign) CGFloat lastAngle;
+@property (nonatomic, assign) CGFloat initialAngle;
 @property (nonatomic, strong) NSMutableDictionary<NSValue *, NSValue *> *touchPrevPts;
 @end
 
@@ -84,13 +87,19 @@ static void pulse_key(uint32_t vk) {
     void_input_mouse_move(-1, 0);
 }
 - (void)endAllCameraGestures {
-    if (self.pan2Engaged || self.orbit3Locked || self.pinch2Engaged) {
+    if (self.pan1Engaged || self.pan2Engaged || self.orbit3Locked) {
         s2_touch_camera_contact(0);
     }
+    self.pan1Engaged = NO;
     self.pan2Engaged = NO;
-    self.pinch2Engaged = NO;
     self.orbit3Locked = NO;
     [self.touchPrevPts removeAllObjects];
+}
+- (NSArray<UITouch *> *)sortedTouches:(UIEvent *)e {
+    return [e.allTouches.allObjects sortedArrayUsingComparator:^NSComparisonResult(UITouch *a, UITouch *b) {
+        uintptr_t x = (uintptr_t)(__bridge const void *)a, y = (uintptr_t)(__bridge const void *)b;
+        return x < y ? NSOrderedAscending : (x > y ? NSOrderedDescending : NSOrderedSame);
+    }];
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e {
     atomic_store(&g_preview_touch_state, (void_monotonic_ns() & ~UINT64_C(1)) | 1u);
@@ -115,11 +124,14 @@ static void pulse_key(uint32_t vk) {
     if (self.orbit3Locked) return;
     if (all.count == 2) {
         self.multiTouchActive = YES;
+        if (self.pan1Engaged) { s2_touch_camera_contact(0); self.pan1Engaged = NO; }
         self.pan2Engaged = NO;
-        self.pinch2Engaged = NO;
         self.twoFingerStartNs = void_monotonic_ns();
         if (self.draggingLeft) { void_input_mouse_button(0, 0); self.draggingLeft = NO; }
-        CGPoint p0 = [all[0] locationInView:self], p1 = [all[1] locationInView:self];
+        NSArray<UITouch *> *two = [self sortedTouches:e];
+        CGPoint p0 = [two[0] locationInView:self], p1 = [two[1] locationInView:self];
+        self.initialAngle = atan2(p1.y - p0.y, p1.x - p0.x);
+        self.lastAngle = self.initialAngle;
         self.pan2StartCenter = CGPointMake((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
         self.pan2LastNorm = [self normPoint:self.pan2StartCenter];
         self.initialPinchDist = hypot(p1.x - p0.x, p1.y - p0.y);
@@ -129,18 +141,17 @@ static void pulse_key(uint32_t vk) {
     }
     UITouch *t = [ts anyObject]; if (!t) return;
     CGPoint pt = [t locationInView:self];
-    if (self.cameraOrbitMode) {
-        self.lastOrbitPt = pt;
-        s2_touch_camera_contact(1);
-        return;
-    }
+    // cameraOrbitMode agora significa MODO CONSTRUÇÃO (mesmo botão do HUD)
     self.multiTouchActive = NO;
     self.draggingLeft = NO;
+    self.pan1Engaged = NO;
     self.startPt = pt;
     [self moveCursorTo:pt];
     uint32_t seq = self.touchSeq;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(160 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-        if (self.touchSeq == seq && !self.multiTouchActive && !self.draggingLeft) {
+    // Construção: segura rápido. Normal: segurar parado e arrastar (sliders, menus)
+    int64_t holdMs = self.cameraOrbitMode ? 160 : 400;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, holdMs * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (self.touchSeq == seq && !self.multiTouchActive && !self.draggingLeft && !self.pan1Engaged) {
             void_input_mouse_button(0, 1);
             self.draggingLeft = YES;
         }
@@ -174,70 +185,69 @@ static void pulse_key(uint32_t vk) {
         return;
     }
     if (all.count == 2 || self.multiTouchActive) {
-        if (all.count >= 2) {
-            CGPoint p0 = [all[0] locationInView:self], p1 = [all[1] locationInView:self];
-            CGFloat dist = hypot(p1.x - p0.x, p1.y - p0.y);
-            CGPoint c = CGPointMake((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
-            CGFloat distDelta = dist - self.initialPinchDist;
-            CGFloat moveDelta = hypot(c.x - self.pan2StartCenter.x, c.y - self.pan2StartCenter.y);
-
-            if (!self.pan2Engaged && !self.pinch2Engaged) {
-                if (fabs(distDelta) > 26.0 && fabs(distDelta) > moveDelta * 1.2) {
-                    self.pinch2Engaged = YES;
-                    self.lastPinchDist = dist;
-                    s2_touch_camera_contact(1);
-                    ilog("[pinch2] zoom engaged");
-                } else if (moveDelta > 20.0) {
-                    self.pan2Engaged = YES;
-                    self.pan2LastNorm = [self normPoint:c];
-                    s2_touch_camera_contact(1);
-                    ilog("[pan2] native 1:1 pan engaged");
-                }
-                return;
+        if (all.count < 2) return;
+        NSArray<UITouch *> *two = [self sortedTouches:e];
+        CGPoint p0 = [two[0] locationInView:self], p1 = [two[1] locationInView:self];
+        CGFloat dist = hypot(p1.x - p0.x, p1.y - p0.y);
+        CGFloat angle = atan2(p1.y - p0.y, p1.x - p0.x);
+        CGPoint c = CGPointMake((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
+        if (!self.pan2Engaged) {
+            CGFloat turn = remainder(angle - self.initialAngle, 2.0 * M_PI);
+            if (fabs(dist - self.initialPinchDist) > 20.0 || fabs(turn) > 0.12 ||
+                hypot(c.x - self.pan2StartCenter.x, c.y - self.pan2StartCenter.y) > 14.0) {
+                self.pan2Engaged = YES;
+                self.lastPinchDist = dist;
+                self.lastAngle = angle;
+                self.pan2LastNorm = [self normPoint:c];
+                s2_touch_camera_contact(1);
             }
-            if (self.pinch2Engaged) {
-                CGFloat d = dist - self.lastPinchDist;
-                if (fabs(d) >= 4.0) {
-                    void_input_mouse_wheel((int)(d * 3.0));
-                    self.lastPinchDist = dist;
-                }
-                return;
-            }
-            if (self.pan2Engaged) {
-                CGPoint curNorm = [self normPoint:c];
-                float dx = (float)(curNorm.x - self.pan2LastNorm.x);
-                float dy = (float)(curNorm.y - self.pan2LastNorm.y);
-                if (fabsf(dx) > 0.0015f || fabsf(dy) > 0.0015f) {
-                    if (s2_touch_camera(dx, dy, 0.0f, 0.0f, 0.0f)) {
-                        self.pan2LastNorm = curNorm;
-                    }
-                }
+            return;
+        }
+        // zoom
+        CGFloat d = dist - self.lastPinchDist;
+        if (fabs(d) >= 4.0) {
+            void_input_mouse_wheel((int)(d * 3.0));
+            self.lastPinchDist = dist;
+        }
+        // arrastar + girar. Se o giro sair invertido, troque 1.0f por -1.0f
+        const float ROTATE_SIGN = 1.0f;
+        CGPoint n = [self normPoint:c];
+        float dx = (float)(n.x - self.pan2LastNorm.x);
+        float dy = (float)(n.y - self.pan2LastNorm.y);
+        float rot = ROTATE_SIGN * (float)remainder(angle - self.lastAngle, 2.0 * M_PI);
+        if (fabsf(dx) > 0.0015f || fabsf(dy) > 0.0015f || fabsf(rot) > 0.005f) {
+            if (s2_touch_camera(dx, dy, rot, 0.0f, 0.0f)) {
+                self.pan2LastNorm = n;
+                self.lastAngle = angle;
             }
         }
         return;
     }
     UITouch *t = [ts anyObject]; if (!t) return;
     CGPoint pt = [t locationInView:self];
-    if (self.cameraOrbitMode) {
-        CGSize b = self.bounds.size;
-        CGFloat rawDx = pt.x - self.lastOrbitPt.x, rawDy = pt.y - self.lastOrbitPt.y;
-        self.lastOrbitPt = pt;
-        float radians = (fabs(rawDx) > fabs(rawDy) * 1.3 && b.width > 0) ? (float)(rawDx / b.width) * 4.5f : 0.0f;
-        float pitch = (fabs(rawDy) > fabs(rawDx) * 1.3 && b.height > 0) ? (float)(-rawDy / b.height) * 2.2f : 0.0f;
-        if (radians != 0.0f || pitch != 0.0f) s2_touch_camera(0.0f, 0.0f, radians, 0.0f, pitch);
+    if (self.cameraOrbitMode || self.draggingLeft) {
+        [self moveCursorTo:pt];
         return;
     }
-    [self moveCursorTo:pt];
+    if (!self.pan1Engaged) {
+        if (hypot(pt.x - self.startPt.x, pt.y - self.startPt.y) <= 12.0) return;
+        self.pan1Engaged = YES;
+        self.pan2LastNorm = [self normPoint:self.startPt];
+        s2_touch_camera_contact(1);
+    }
+    CGPoint n = [self normPoint:pt];
+    if (s2_touch_camera((float)(n.x - self.pan2LastNorm.x), (float)(n.y - self.pan2LastNorm.y), 0.0f, 0.0f, 0.0f)) {
+        self.pan2LastNorm = n;
+    }
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e {
     atomic_store(&g_preview_touch_state, void_monotonic_ns() & ~UINT64_C(1));
     self.touchSeq++;
-    if (self.cameraOrbitMode) { s2_touch_camera_contact(0); return; }
     if (self.multiTouchActive) {
         if (self.orbit3Locked && (e.allTouches.count - ts.count) >= 2) return;
         if (e.allTouches.count <= ts.count) {
             uint64_t elapsedMs = (void_monotonic_ns() - self.twoFingerStartNs) / 1000000ull;
-            if (!self.pan2Engaged && !self.pinch2Engaged && !self.orbit3Locked && elapsedMs < 300) {
+            if (!self.pan2Engaged && !self.orbit3Locked && elapsedMs < 300) {
                 [self moveCursorTo:self.pan2StartCenter];
                 void_input_mouse_button(1, 1);
                 ilog("[tap2] right click (%d ms)", (int)elapsedMs);
@@ -253,6 +263,7 @@ static void pulse_key(uint32_t vk) {
     }
     UITouch *t = [ts anyObject];
     CGPoint pt = t ? [t locationInView:self] : self.startPt;
+    if (self.pan1Engaged) { [self endAllCameraGestures]; return; } // arrastou: não clica
     [self moveCursorTo:pt];
     if (self.draggingLeft) {
         void_input_mouse_button(0, 0);

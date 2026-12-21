@@ -12,6 +12,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: Baixar submodulos
+        run: |
+          git clone https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS /tmp/up
+          git config -f .gitmodules --get-regexp 'path$' | while read key dir; do
+            url=$(git config -f .gitmodules --get "${key%.path}.url")
+            sha=$(git -C /tmp/up ls-tree HEAD "$dir" | awk '{print $3}')
+            echo "Baixando $dir ($url) $sha"
+            rm -rf "$dir"
+            git clone "$url" "$dir"
+            if [ -n "$sha" ]; then git -C "$dir" checkout "$sha"; fi
+            git -C "$dir" submodule update --init --recursive
+          done
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

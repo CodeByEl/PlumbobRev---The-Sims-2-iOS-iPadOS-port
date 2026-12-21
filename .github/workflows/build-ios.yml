@@ -12,18 +12,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Baixar submodulos
+      - name: Baixar dependencias
+        shell: python3 {0}
         run: |
-          git clone https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS /tmp/up
-          git config -f .gitmodules --get-regexp 'path$' | while read key dir; do
-            url=$(git config -f .gitmodules --get "${key%.path}.url")
-            sha=$(git -C /tmp/up ls-tree HEAD "$dir" | awk '{print $3}')
-            echo "Baixando $dir ($url) $sha"
-            rm -rf "$dir"
-            git clone "$url" "$dir"
-            if [ -n "$sha" ]; then git -C "$dir" checkout "$sha"; fi
-            git -C "$dir" submodule update --init --recursive
-          done
+          import json, os, shutil, subprocess, hashlib
+          run = subprocess.check_call
+          for name, d in json.load(open("dependencies.json")).items():
+              if not d.get("submodule"):
+                  continue
+              folder = d["directory"]
+              print("==", name, d["revision"], flush=True)
+              shutil.rmtree(folder, ignore_errors=True)
+              run(["git", "clone", d["url"], folder])
+              run(["git", "-C", folder, "checkout", d["revision"]])
+              run(["git", "-C", folder, "submodule", "update", "--init", "--recursive"])
+              if "patch" in d:
+                  run(["git", "-C", folder, "apply", "--ignore-whitespace", os.path.abspath(d["patch"])])
+              for f, h in d.get("patched_files", {}).items():
+                  got = hashlib.sha256(open(os.path.join(folder, f), "rb").read()).hexdigest()
+                  print(f, "OK" if got.startswith(h) else "DIFERENTE " + got)
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

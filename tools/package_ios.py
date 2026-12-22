@@ -74,7 +74,7 @@ def main():
             ("AppIcon76x76@2x~ipad.png", 152),
             ("AppIcon83.5x83.5@2x~ipad.png", 167),
         ]:
-            subprocess.run(["sips", "-z", str(px), str(px), str(icon_src), "--out", str(app_dir / name)],
+            subprocess.run(["sips", "-s", "format", "png", "-z", str(px), str(px), str(icon_src), "--out", str(app_dir / name)],
                            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     with open(app_dir / "Info.plist", "wb") as f:

@@ -651,6 +651,8 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 
     NSArray<NSString *> *phrases = @[
         L(@"Sul Sul!", @"Sul Sul!", @"¡Sul Sul!"),
+        L(@"Salve pro Wahadinho! ♦", @"Shoutout to Wahadinho! ♦", @"¡Un saludo a Wahadinho! ♦"),
+        L(@"Launcher por CodeByEl ✨", @"Launcher by CodeByEl ✨", @"Launcher por CodeByEl ✨"),
         L(@"Reticulando splines…", @"Reticulating splines…", @"Reticulando splines…"),
         L(@"Dag Dag!", @"Dag Dag!", @"¡Dag Dag!"),
         L(@"rosebud (+§1.000)", @"rosebud (+§1,000)", @"rosebud (+§1.000)"),
@@ -659,9 +661,20 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         L(@"boolProp testingCheatsEnabled true", @"boolProp testingCheatsEnabled true", @"boolProp testingCheatsEnabled true"),
         L(@"kaching (+§1.000)", @"kaching (+§1,000)", @"kaching (+§1.000)"),
     ];
-    NSString *text = motherlode
-        ? L(@"MOTHERLODE! +§50.000 ✨", @"MOTHERLODE! +§50,000 ✨", @"¡MOTHERLODE! +§50.000 ✨")
-        : phrases[(NSUInteger)(self.plumbobTapCount - 1) % phrases.count];
+    static NSInteger lastPhraseIdx = -1;
+    NSString *text = nil;
+    if (motherlode) {
+        text = L(@"MOTHERLODE! +§50.000 ✨", @"MOTHERLODE! +§50,000 ✨", @"¡MOTHERLODE! +§50.000 ✨");
+    } else {
+        NSInteger phraseIdx = 0;
+        if (phrases.count > 1) {
+            do {
+                phraseIdx = (NSInteger)arc4random_uniform((uint32_t)phrases.count);
+            } while (phraseIdx == lastPhraseIdx);
+        }
+        lastPhraseIdx = phraseIdx;
+        text = phrases[(NSUInteger)phraseIdx];
+    }
 
     self.plumbobEggLabel.text = text;
     self.plumbobEggLabel.textColor = motherlode

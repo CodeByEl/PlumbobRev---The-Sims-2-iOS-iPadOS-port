@@ -924,21 +924,21 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     // Card 2: Expansões com botão de excluir (aba Expansões)
     NSMutableArray<UIView *> *expViews = [NSMutableArray array];
     NSArray<NSArray<NSString *> *> *packs = @[
-        @[@"EP1", @"Vida de Universitário"],
-        @[@"EP2", @"Vida Noturna"],
-        @[@"EP3", @"Aberto para Negócios"],
-        @[@"EP4", @"Bichos de Estimação"],
-        @[@"EP5", @"Quatro Estações"],
-        @[@"EP6", @"Bon Voyage"],
-        @[@"EP7", @"Tempo Livre"],
-        @[@"EP8", @"Vida de Apartamento"],
-        @[@"SP1", @"Diversão em Família"],
-        @[@"SP2", @"Glamour"],
-        @[@"SP4", @"Festas"],
-        @[@"SP5", @"Moda H&M"],
-        @[@"SP6", @"Estilo Teen"],
-        @[@"SP7", @"Cozinha & Banho"],
-        @[@"SP8", @"Mansões & Jardins"],
+        @[@"EP1", L(@"Vida de Universitário", @"University",             @"Universitarios")],
+        @[@"EP2", L(@"Vida Noturna",          @"Nightlife",              @"Noctámbulos")],
+        @[@"EP3", L(@"Aberto para Negócios",  @"Open for Business",      @"Abren Negocios")],
+        @[@"EP4", L(@"Bichos de Estimação",   @"Pets",                   @"Mascotas")],
+        @[@"EP5", L(@"Quatro Estações",       @"Seasons",                @"Y las Cuatro Estaciones")],
+        @[@"EP6", L(@"Bon Voyage",            @"Bon Voyage",             @"Bon Voyage")],
+        @[@"EP7", L(@"Tempo Livre",           @"FreeTime",               @"Y sus Hobbies")],
+        @[@"EP8", L(@"Vida de Apartamento",   @"Apartment Life",         @"Comparten Piso")],
+        @[@"SP1", L(@"Diversão em Família",   @"Family Fun Stuff",       @"Decora tu Familia")],
+        @[@"SP2", L(@"Glamour",               @"Glamour Life Stuff",     @"Todo Glamour")],
+        @[@"SP4", L(@"Festas",                @"Celebration! Stuff",     @"¡De Fiesta!")],
+        @[@"SP5", L(@"Moda H&M",              @"H&M Fashion Stuff",      @"H&M Moda")],
+        @[@"SP6", L(@"Estilo Teen",           @"Teen Style Stuff",       @"Jóvenes Urbanos")],
+        @[@"SP7", L(@"Cozinha & Banho",       @"Kitchen & Bath",         @"Cocina y Baño")],
+        @[@"SP8", L(@"Mansões & Jardins",     @"Mansion & Garden Stuff", @"Mansiones y Jardines")],
     ];
     for (NSUInteger i = 0; i < packs.count; ++i) {
         NSString *code = packs[i][0];
@@ -1051,7 +1051,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     }
     [root addArrangedSubview:[self makeCard:@"BACKUP & SAVES" content:saveViews]];
 
-    // Card 4: Créditos (aba Saves)
+    // Card 4: Créditos (aba Sobre)
     UILabel *credits = [[UILabel alloc] init];
     credits.text = L(@"• Port iOS original: Wahadinho\n• Inspiração principal (port Android): phys-winner/pc_decomp_ts2\n• Melhorias, Launcher e Otimização: CodeByEl\n• ANGLE Metal (iOS): jm2/angle-ios",
                      @"• Original iOS port: Wahadinho\n• Main inspiration (Android port): phys-winner/pc_decomp_ts2\n• Improvements, Launcher & Optimization: CodeByEl\n• ANGLE Metal (iOS): jm2/angle-ios",
@@ -1066,7 +1066,28 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         [self makeLinkBtn:@"↗ GitHub — pc_decomp_ts2 (Port Android)" urlString:S2_ANDROID_PORT_URL],
     ]]];
 
-    // Card 5: Tamanho (aba Tamanho)
+    // Card 5: Licenças e Avisos Legais (aba Sobre)
+    UILabel *licInfo = [[UILabel alloc] init];
+    licInfo.text = L(@"Este projeto distribui apenas o código do launcher/port sob licença open-source. Nenhum arquivo protegido do jogo está incluído.\n\nThe Sims 2 é marca registrada da Electronic Arts Inc.",
+                     @"This project distributes only the launcher/port source code under an open-source license. No copyrighted game files are included.\n\nThe Sims 2 is a trademark of Electronic Arts Inc.",
+                     @"Este proyecto distribuye únicamente el código del launcher/port bajo licencia de código abierto. No se incluyen archivos del juego.\n\nThe Sims 2 es una marca registrada de Electronic Arts Inc.");
+    licInfo.font = [UIFont systemFontOfSize:12];
+    licInfo.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.80];
+    licInfo.numberOfLines = 0;
+
+    UIButton *btnLicense = [self makeActionBtn:L(@"Ver LICENSE", @"View LICENSE", @"Ver LICENSE")
+                                            bg:[[UIColor whiteColor] colorWithAlphaComponent:0.12]
+                                            fg:UIColor.whiteColor
+                                        action:@selector(onViewLicenseTapped)];
+    UIButton *btnThirdParty = [self makeActionBtn:L(@"Ver THIRD_PARTY_NOTICES", @"View THIRD_PARTY_NOTICES", @"Ver THIRD_PARTY_NOTICES")
+                                               bg:[[UIColor whiteColor] colorWithAlphaComponent:0.12]
+                                               fg:UIColor.whiteColor
+                                           action:@selector(onViewThirdPartyTapped)];
+
+    [root addArrangedSubview:[self makeCard:L(@"LICENÇAS E AVISOS", @"LICENSES & NOTICES", @"LICENCIAS Y AVISOS")
+                                    content:@[licInfo, btnLicense, btnThirdParty]]];
+
+    // Card 6: Tamanho (aba Tamanho)
     UILabel *sizeLbl = [[UILabel alloc] init];
     sizeLbl.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightMedium];
     sizeLbl.textColor = UIColor.whiteColor;
@@ -1080,10 +1101,14 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 
     NSMutableArray<UIView *> *cards = [NSMutableArray array];
     for (UIView *v in root.arrangedSubviews) if ([v.subviews.firstObject isKindOfClass:UIVisualEffectView.class]) [cards addObject:v];
-    self.cards = cards; // ordem: arquivos, ajustes, expansões, backups, créditos, tamanho
+    self.cards = cards; // ordem: 0=arquivos, 1=ajustes, 2=expansões, 3=backups, 4=créditos, 5=licenças, 6=tamanho
     UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[
-        L(@"Início", @"Home", @"Inicio"), L(@"Expansões", @"Expansions", @"Expansiones"),
-        L(@"Ajustes", @"Settings", @"Ajustes"), @"Saves", L(@"Tamanho", @"Size", @"Tamaño")]];
+        L(@"Início", @"Home", @"Inicio"),
+        L(@"Expansões", @"Expansions", @"Expansiones"),
+        L(@"Ajustes", @"Settings", @"Ajustes"),
+        @"Saves",
+        L(@"Tamanho", @"Size", @"Tamaño"),
+        L(@"Sobre", @"About", @"Acerca de")]];
     tabs.selectedSegmentIndex = self.tab;
     [tabs addTarget:self action:@selector(onTab:) forControlEvents:UIControlEventValueChanged];
     [root insertArrangedSubview:tabs atIndex:[root.arrangedSubviews indexOfObject:self.statusBanner] + 1];
@@ -1093,8 +1118,11 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 
 - (void)onTab:(UISegmentedControl *)tabs {
     self.tab = tabs.selectedSegmentIndex;
-    const NSInteger page[] = {0, 2, 1, 3, 3, 4};
-    for (NSUInteger i = 0; i < self.cards.count && i < 6; i++) self.cards[i].hidden = page[i] != self.tab;
+    // ordem de self.cards: arquivos, ajustes, expansões, backups, créditos, licenças, tamanho
+    const NSInteger page[] = {0, 2, 1, 3, 5, 5, 4};
+    for (NSUInteger i = 0; i < self.cards.count && i < 7; i++) {
+        self.cards[i].hidden = (page[i] != self.tab);
+    }
 }
 
 - (NSInteger)currentLangIndex {
@@ -1482,6 +1510,56 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         [self reloadUI];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)showBundledTextFile:(NSString *)fileName title:(NSString *)title {
+    NSString *path = [[NSBundle mainBundle] pathForResource:fileName ofType:nil];
+    if (!path) {
+        path = [[NSBundle mainBundle] pathForResource:[fileName stringByDeletingPathExtension]
+                                               ofType:[fileName pathExtension]];
+    }
+    NSString *content = path
+        ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil]
+        : nil;
+    if (!content.length) {
+        content = L(@"Arquivo não encontrado no bundle do app. Consulte o repositório no GitHub.",
+                    @"File not found in the app bundle. Check the GitHub repository.",
+                    @"Archivo no encontrado en el bundle de la app. Consulta el repositorio en GitHub.");
+    }
+
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.09 blue:0.17 alpha:1.0];
+    vc.title = title;
+
+    UITextView *tv = [[UITextView alloc] initWithFrame:vc.view.bounds];
+    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    tv.editable = NO;
+    tv.backgroundColor = UIColor.clearColor;
+    tv.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.90];
+    tv.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+    tv.textContainerInset = UIEdgeInsetsMake(16, 16, 32, 16);
+    tv.text = content;
+    [vc.view addSubview:tv];
+
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    vc.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                      target:self
+                                                      action:@selector(dismissLicenseModal)];
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)dismissLicenseModal {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)onViewLicenseTapped {
+    [self showBundledTextFile:@"LICENSE" title:@"LICENSE"];
+}
+
+- (void)onViewThirdPartyTapped {
+    [self showBundledTextFile:@"THIRD_PARTY_NOTICES.md" title:@"THIRD_PARTY_NOTICES"];
 }
 
 @end

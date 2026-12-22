@@ -12,6 +12,11 @@ static void pulse_key(uint32_t vk) {
 @property (nonatomic, assign) BOOL orbit3Locked;
 @property (nonatomic, assign) BOOL draggingLeft;
 @property (nonatomic, assign) BOOL cameraOrbitMode;
+@property (nonatomic, assign) BOOL previewActive;
+@property (nonatomic, assign) BOOL previewTouchOnWorld;
+@property (nonatomic, assign) BOOL hasPreviewPt;
+@property (nonatomic, assign) uint64_t activeToolToken;
+@property (nonatomic, assign) CGPoint lastPreviewPt;
 @property (nonatomic, assign) uint32_t touchSeq;
 @property (nonatomic, assign) uint64_t twoFingerStartNs;
 @property (nonatomic, assign) CGPoint startPt;
@@ -24,6 +29,12 @@ static void pulse_key(uint32_t vk) {
 @property (nonatomic, assign) CGFloat lastAngle;
 @property (nonatomic, assign) CGFloat initialAngle;
 @property (nonatomic, strong) NSMutableDictionary<NSValue *, NSValue *> *touchPrevPts;
+- (void)moveCursorTo:(CGPoint)pt;
+- (void)mapPoint:(CGPoint)pt toX:(int *)gx y:(int *)gy;
+- (void)confirmPlacement;
+- (void)cancelPlacement;
+- (void)rotatePlacement;
+- (void)adjustPlacementHeight:(int)direction;
 @end
 
 @implementation Sims2MetalView
@@ -80,11 +91,67 @@ static void pulse_key(uint32_t vk) {
     *gy = b.height > 0 ? (int)((pt.y / b.height) * sh) : 0;
 }
 - (void)moveCursorTo:(CGPoint)pt {
+    s2_touch_camera_pointer_intent();
     int x = 0, y = 0; [self mapPoint:pt toX:&x y:&y];
     void_input_set_cursor(x, y);
     void_input_mouse_warp(x, y);
     void_input_mouse_move(1, 0);
     void_input_mouse_move(-1, 0);
+}
+- (uint64_t)packedScreenSize {
+    int sw = 0, sh = 0;
+    void_input_screen_size(&sw, &sh);
+    if (sw <= 0 || sh <= 0) return 0;
+    return ((uint64_t)(uint32_t)sh << 32) | (uint32_t)sw;
+}
+- (void)confirmPlacement {
+    s2_touch_camera_pointer_intent();
+    if (self.hasPreviewPt) {
+        [self moveCursorTo:self.lastPreviewPt];
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        s2_touch_camera_pointer_intent();
+        void_input_mouse_button(0, 1);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(35 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            void_input_mouse_button(0, 0);
+        });
+    });
+}
+- (void)cancelPlacement {
+    s2_touch_camera_pointer_intent();
+    self.hasPreviewPt = NO;
+    pulse_key(0x1B); // VK_ESCAPE
+}
+- (void)rotatePlacement {
+    s2_touch_camera_pointer_intent();
+    uint64_t token = self.activeToolToken ? self.activeToolToken : s2_touch_tool_token();
+    unsigned ctx = s2_touch_context();
+    uint64_t size = [self packedScreenSize];
+    unsigned epoch = s2_touch_layout_epoch();
+    int gx = 0, gy = 0;
+    CGPoint pt = self.hasPreviewPt ? self.lastPreviewPt : CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.45);
+    [self mapPoint:pt toX:&gx y:&gy];
+    uint64_t receipt = S2_SLIDER_REJECTED;
+    if (token && (ctx == S2_TOUCH_BUY || ctx == S2_TOUCH_BUILD) && size) {
+        receipt = s2_touch_rotate_object(gx, gy, token, ctx, size, epoch, 1);
+    }
+    uint8_t status = (uint8_t)(receipt & 0xFFu);
+    if (status == S2_SLIDER_REJECTED || status == S2_SLIDER_FAILED || status == S2_SLIDER_CANCELLED) {
+        pulse_key(0xBE); // '.' fallback (rotate 45/90 deg)
+    }
+}
+- (void)adjustPlacementHeight:(int)direction {
+    s2_touch_camera_pointer_intent();
+    uint64_t token = self.activeToolToken ? self.activeToolToken : s2_touch_tool_token();
+    unsigned ctx = s2_touch_context();
+    uint64_t size = [self packedScreenSize];
+    unsigned epoch = s2_touch_layout_epoch();
+    int gx = 0, gy = 0;
+    CGPoint pt = self.hasPreviewPt ? self.lastPreviewPt : CGPointMake(self.bounds.size.width * 0.5, self.bounds.size.height * 0.45);
+    [self mapPoint:pt toX:&gx y:&gy];
+    if (token && (ctx == S2_TOUCH_BUY || ctx == S2_TOUCH_BUILD) && size) {
+        s2_touch_height_object(gx, gy, token, ctx, size, epoch, direction);
+    }
 }
 - (void)endAllCameraGestures {
     if (self.pan1Engaged || self.pan2Engaged || self.orbit3Locked) {
@@ -113,6 +180,7 @@ static void pulse_key(uint32_t vk) {
         self.multiTouchActive = YES;
         self.pan2Engaged = NO;
         self.pinch2Engaged = NO;
+        self.previewTouchOnWorld = NO;
         if (self.draggingLeft) { void_input_mouse_button(0, 0); self.draggingLeft = NO; }
         if (!self.orbit3Locked) {
             self.orbit3Locked = YES;
@@ -124,6 +192,7 @@ static void pulse_key(uint32_t vk) {
     if (self.orbit3Locked) return;
     if (all.count == 2) {
         self.multiTouchActive = YES;
+        self.previewTouchOnWorld = NO;
         if (self.pan1Engaged) { s2_touch_camera_contact(0); self.pan1Engaged = NO; }
         self.pan2Engaged = NO;
         self.twoFingerStartNs = void_monotonic_ns();
@@ -141,17 +210,37 @@ static void pulse_key(uint32_t vk) {
     }
     UITouch *t = [ts anyObject]; if (!t) return;
     CGPoint pt = [t locationInView:self];
-    // cameraOrbitMode agora significa MODO CONSTRUÇÃO (mesmo botão do HUD)
     self.multiTouchActive = NO;
     self.draggingLeft = NO;
     self.pan1Engaged = NO;
+    self.previewTouchOnWorld = NO;
     self.startPt = pt;
+
+    // When holding a furniture/object preview in Buy/Build mode:
+    // - Touches on the game UI (e.g. catalog bar) click normally so you can pick another item.
+    // - Touches on the world smoothly move the object ghost WITHOUT panning or auto-dropping!
+    if (self.previewActive) {
+        int gx = 0, gy = 0; [self mapPoint:pt toX:&gx y:&gy];
+        int pick = s2_touch_pick(gx, gy);
+        BOOL hitUI = ((pick & 3) == 1);
+        if (!hitUI) {
+            self.previewTouchOnWorld = YES;
+            self.lastPreviewPt = pt;
+            self.hasPreviewPt = YES;
+            [self moveCursorTo:pt];
+            return;
+        }
+    }
+
     [self moveCursorTo:pt];
     uint32_t seq = self.touchSeq;
-    // Construção: segura rápido. Normal: segurar parado e arrastar (sliders, menus)
-    int64_t holdMs = self.cameraOrbitMode ? 160 : 400;
+    unsigned ctx = s2_touch_context();
+    BOOL inBuildBuy = (ctx == S2_TOUCH_BUY || ctx == S2_TOUCH_BUILD);
+    // Construction/manual mode: hold quickly (160ms). Buy/Build: 260ms. Live: 400ms.
+    int64_t holdMs = self.cameraOrbitMode ? 160 : (inBuildBuy ? 260 : 400);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, holdMs * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (self.touchSeq == seq && !self.multiTouchActive && !self.draggingLeft && !self.pan1Engaged) {
+        if (self.touchSeq == seq && !self.multiTouchActive && !self.draggingLeft && !self.pan1Engaged && !self.previewTouchOnWorld) {
+            s2_touch_camera_pointer_intent();
             void_input_mouse_button(0, 1);
             self.draggingLeft = YES;
         }
@@ -225,6 +314,12 @@ static void pulse_key(uint32_t vk) {
     }
     UITouch *t = [ts anyObject]; if (!t) return;
     CGPoint pt = [t locationInView:self];
+    if (self.previewTouchOnWorld) {
+        self.lastPreviewPt = pt;
+        self.hasPreviewPt = YES;
+        [self moveCursorTo:pt];
+        return;
+    }
     if (self.cameraOrbitMode || self.draggingLeft) {
         [self moveCursorTo:pt];
         return;
@@ -263,6 +358,14 @@ static void pulse_key(uint32_t vk) {
     }
     UITouch *t = [ts anyObject];
     CGPoint pt = t ? [t locationInView:self] : self.startPt;
+    if (self.previewTouchOnWorld) {
+        // Keep the ghost positioned where the user lifted their finger; confirm with ✓ or cancel with ✕.
+        self.lastPreviewPt = pt;
+        self.hasPreviewPt = YES;
+        self.previewTouchOnWorld = NO;
+        [self moveCursorTo:pt];
+        return;
+    }
     if (self.pan1Engaged) { [self endAllCameraGestures]; return; } // arrastou: não clica
     [self moveCursorTo:pt];
     if (self.draggingLeft) {
@@ -270,6 +373,7 @@ static void pulse_key(uint32_t vk) {
         self.draggingLeft = NO;
     } else {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            s2_touch_camera_pointer_intent();
             void_input_mouse_button(0, 1);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
                 void_input_mouse_button(0, 0);

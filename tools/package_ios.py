@@ -25,6 +25,16 @@ def main():
     shutil.copytree(ANGLE_DIR / "libEGL.xcframework/ios-arm64/libEGL.framework", app_dir / "Frameworks/libEGL.framework")
     shutil.copytree(ANGLE_DIR / "libGLESv2.xcframework/ios-arm64/libGLESv2.framework", app_dir / "Frameworks/libGLESv2.framework")
 
+    # Música do launcher e arquivos de licença dentro do bundle .app
+    for rel_src, dst_name in [
+        ("ios/launcher_bgm.mp3", "launcher_bgm.mp3"),
+        ("LICENSE", "LICENSE"),
+        ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
+    ]:
+        src = ROOT / rel_src
+        if src.is_file():
+            shutil.copy2(src, app_dir / dst_name)
+
     info = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleExecutable": "Sims2",
@@ -86,7 +96,8 @@ def main():
         "-Wl,-dead_strip", "-Wl,-force_load", str(OUT / "libsims2_ios.a"),
         "-F" + str(app_dir / "Frameworks"), "-framework", "libEGL", "-framework", "libGLESv2",
         "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
-        "-framework", "Metal", "-framework", "AudioToolbox", "-framework", "CoreGraphics",
+        "-framework", "Metal", "-framework", "AVFoundation", "-framework", "AudioToolbox",
+        "-framework", "CoreGraphics",
         "-Wl,-rpath,@executable_path/Frameworks", "-lz", "-lm", "-lpthread", "-o", str(exe),
     ]
     res = subprocess.run(link_cmd, capture_output=True, text=True)

@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <AVFoundation/AVFoundation.h>
 #import <sys/utsname.h>
 #import <zlib.h>
 #include <fcntl.h>
@@ -30,7 +31,7 @@ static NSString *s2_shader_cache_dir(void) {
 static uint32_t s2_u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 static uint32_t s2_u32(const uint8_t *p) { return s2_u16(p) | (s2_u16(p + 2) << 16); }
 
-// texto no idioma escolhido no seletor (PT, EN, ES)
+// texto no idioma escolhido no seletor (PT-BR, PT-PT, EN, ES)
 static NSString *L(NSString *pt, NSString *en, NSString *es) {
     NSString *f = [s2_sims_base_dir() stringByAppendingPathComponent:@"userdata/language.txt"];
     NSString *v = [NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil];
@@ -374,6 +375,10 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 @property (nonatomic, strong) NSTimer *plumbobEggTimer;
 @property (nonatomic, assign) NSInteger plumbobTapCount;
 @property (nonatomic, assign) NSInteger plumbobMoodIndex;
+// Trilha do launcher
+@property (nonatomic, strong) AVAudioPlayer *bgmPlayer;
+@property (nonatomic, strong) UIButton *muteButton;
+@property (nonatomic, assign) BOOL bgmMuted;
 @end
 
 @implementation Sims2LauncherViewController
@@ -383,6 +388,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 - (void)dealloc {
     [self.plumbobEggTimer invalidate];
     self.plumbobEggTimer = nil;
+    [self stopLauncherBGM];
 }
 
 - (void)reloadUI {
@@ -477,6 +483,61 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     NSURL *u = s.length ? [NSURL URLWithString:s] : nil;
     if (u && [u.scheme hasPrefix:@"http"] && u.host.length > 0) {
         [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+    }
+}
+
+- (void)startLauncherBGM {
+    if (self.bgmPlayer) {
+        if (!self.bgmMuted && !self.bgmPlayer.isPlaying) [self.bgmPlayer play];
+        return;
+    }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *base = s2_sims_base_dir();
+    NSArray<NSString *> *candidates = @[
+        [base stringByAppendingPathComponent:@"launcher_bgm.m4a"],
+        [base stringByAppendingPathComponent:@"launcher_bgm.mp3"],
+        [[NSBundle mainBundle] pathForResource:@"launcher_bgm" ofType:@"m4a"] ?: @"",
+        [[NSBundle mainBundle] pathForResource:@"launcher_bgm" ofType:@"mp3"] ?: @"",
+    ];
+    NSString *audioPath = nil;
+    for (NSString *p in candidates) {
+        if (p.length && [fm fileExistsAtPath:p]) { audioPath = p; break; }
+    }
+    if (!audioPath) {
+        self.muteButton.hidden = YES;
+        return;
+    }
+
+    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryAmbient error:nil];
+    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+
+    NSURL *url = [NSURL fileURLWithPath:audioPath];
+    self.bgmPlayer = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:nil];
+    self.bgmPlayer.numberOfLoops = -1;
+    self.bgmPlayer.volume = 0.35f;
+    [self.bgmPlayer prepareToPlay];
+    if (!self.bgmMuted) [self.bgmPlayer play];
+}
+
+- (void)stopLauncherBGM {
+    if (!self.bgmPlayer) return;
+    [self.bgmPlayer stop];
+    self.bgmPlayer = nil;
+}
+
+- (void)onToggleMute {
+    self.bgmMuted = !self.bgmMuted;
+    [[NSUserDefaults standardUserDefaults] setBool:self.bgmMuted forKey:@"S2LauncherMuted"];
+
+    if (self.bgmMuted) [self.bgmPlayer pause];
+    else [self.bgmPlayer play];
+
+    if (@available(iOS 13.0, *)) {
+        NSString *sym = self.bgmMuted ? @"speaker.slash.fill" : @"speaker.wave.2.fill";
+        [self.muteButton setImage:[UIImage systemImageNamed:sym] forState:UIControlStateNormal];
+    } else {
+        [self.muteButton setTitle:(self.bgmMuted ? @"🔇" : @"🔊") forState:UIControlStateNormal];
     }
 }
 
@@ -659,7 +720,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         L(@"moveObjects on", @"moveObjects on", @"moveObjects on"),
         L(@"Chum-cha! Hora de salvar", @"Chum-cha! Time to save", @"¡Hora de guardar!"),
         L(@"boolProp testingCheatsEnabled true", @"boolProp testingCheatsEnabled true", @"boolProp testingCheatsEnabled true"),
-        L(@"kaching (+§1.000)", @"kaching (+§1,000)", @"kaching (+§1.000)"),
+        L(@"kaching (+§1.000)", @"kaching (+§1,000)", @"kaching (+§1,000)"),
     ];
     static NSInteger lastPhraseIdx = -1;
     NSString *text = nil;
@@ -751,7 +812,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         [root.trailingAnchor constraintLessThanOrEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-16],
     ]];
 
-    // Header: welcome + device model + interactive plumbob easter egg
+    // Header: welcome + device model + interactive plumbob easter egg + mute button
     UILabel *titleLbl = [[UILabel alloc] init];
     titleLbl.text = @"The Sims 2";
     titleLbl.font = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy];
@@ -803,6 +864,20 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
                      animations:^{ bob.transform = CGAffineTransformMakeTranslation(0, 10); }
                      completion:nil];
 
+    self.bgmMuted = [[NSUserDefaults standardUserDefaults] boolForKey:@"S2LauncherMuted"];
+    UIButton *muteBtn = [self makeIconBtn:(self.bgmMuted ? @"speaker.slash.fill" : @"speaker.wave.2.fill")
+                                 fallback:(self.bgmMuted ? @"🔇" : @"🔊")
+                                     tint:[[UIColor whiteColor] colorWithAlphaComponent:0.85]
+                               identifier:@"bgm_mute"
+                                   action:@selector(onToggleMute)];
+    muteBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [top addSubview:muteBtn];
+    [NSLayoutConstraint activateConstraints:@[
+        [muteBtn.topAnchor constraintEqualToAnchor:top.topAnchor constant:4],
+        [muteBtn.trailingAnchor constraintEqualToAnchor:top.trailingAnchor constant:0],
+    ]];
+    self.muteButton = muteBtn;
+
     // Balão discreto do easter egg ao lado do Plumbob
     UIView *pill = [[UIView alloc] init];
     pill.translatesAutoresizingMaskIntoConstraints = NO;
@@ -830,7 +905,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         [eggLbl.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:-10],
         [pill.leadingAnchor constraintEqualToAnchor:bob.trailingAnchor constant:12],
         [pill.centerYAnchor constraintEqualToAnchor:bob.centerYAnchor],
-        [pill.trailingAnchor constraintLessThanOrEqualToAnchor:top.trailingAnchor constant:-4],
+        [pill.trailingAnchor constraintLessThanOrEqualToAnchor:muteBtn.leadingAnchor constant:-6],
     ]];
     self.plumbobEggPill = pill;
     self.plumbobEggLabel = eggLbl;
@@ -1114,6 +1189,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     [root insertArrangedSubview:tabs atIndex:[root.arrangedSubviews indexOfObject:self.statusBanner] + 1];
     [self onTab:tabs];
     [self refreshStatus];
+    [self startLauncherBGM];
 }
 
 - (void)onTab:(UISegmentedControl *)tabs {
@@ -1255,6 +1331,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
                 message:L(@"Importe game.zip, game.zmi, Sims2EP9.exe e ijl15.dll antes de iniciar para evitar que o app feche.", @"Import game.zip, game.zmi, Sims2EP9.exe and ijl15.dll first.", @"Importa game.zip, game.zmi, Sims2EP9.exe e ijl15.dll primero.")];
         return;
     }
+    [self stopLauncherBGM];
     if (self.onPlay) self.onPlay();
 }
 

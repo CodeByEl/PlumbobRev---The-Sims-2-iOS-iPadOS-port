@@ -5,7 +5,7 @@ static void pulse_key(uint32_t vk) {
     });
 }
 
-@interface Sims2MetalView : UIView <UIKeyInput>
+@interface Sims2MetalView : UIView <UIKeyInput, UIGestureRecognizerDelegate>
 @property (nonatomic, assign) BOOL multiTouchActive;
 @property (nonatomic, assign) BOOL pan2Engaged;
 @property (nonatomic, assign) BOOL pinch2Engaged;
@@ -29,18 +29,27 @@ static void pulse_key(uint32_t vk) {
 @property (nonatomic, assign) CGFloat lastAngle;
 @property (nonatomic, assign) CGFloat initialAngle;
 @property (nonatomic, strong) NSMutableDictionary<NSValue *, NSValue *> *touchPrevPts;
+// Estado do mouse / trackpad do iPad
+@property (nonatomic, assign) BOOL pointerActive;
+@property (nonatomic, assign) NSInteger pointerButton;
+@property (nonatomic, assign) BOOL pointerOrbiting;
+@property (nonatomic, assign) CGPoint pointerLastPt;
+@property (nonatomic, assign) CGFloat scrollAccumY;
 - (void)moveCursorTo:(CGPoint)pt;
 - (void)mapPoint:(CGPoint)pt toX:(int *)gx y:(int *)gy;
 - (void)confirmPlacement;
 - (void)cancelPlacement;
 - (void)rotatePlacement;
 - (void)adjustPlacementHeight:(int)direction;
+- (void)releaseAllPointerInputs;
 @end
 
 @implementation Sims2MetalView
 + (Class)layerClass { return [CAMetalLayer class]; }
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (BOOL)hasText { return YES; }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b { (void)a; (void)b; return YES; }
+
 - (void)insertText:(NSString *)text {
     for (NSUInteger i = 0; i < text.length; ++i) {
         unichar ch = [text characterAtIndex:i];
@@ -55,6 +64,18 @@ static void pulse_key(uint32_t vk) {
         self.multipleTouchEnabled = YES;
         self.contentScaleFactor = [UIScreen mainScreen].nativeScale;
         self.touchPrevPts = [NSMutableDictionary dictionary];
+        self.pointerButton = -1;
+
+        UIHoverGestureRecognizer *hover = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(onHover:)];
+        hover.delegate = self;
+        [self addGestureRecognizer:hover];
+
+        UIPanGestureRecognizer *scrollPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onScrollPan:)];
+        scrollPan.allowedScrollTypesMask = UIScrollTypeMaskAll;
+        scrollPan.allowedTouchTypes = @[];
+        scrollPan.delegate = self;
+        [self addGestureRecognizer:scrollPan];
+
         CAMetalLayer *ml = (CAMetalLayer *)self.layer;
         ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
         ml.framebufferOnly = YES;
@@ -153,6 +174,66 @@ static void pulse_key(uint32_t vk) {
         s2_touch_height_object(gx, gy, token, ctx, size, epoch, direction);
     }
 }
+
+// Mouse / trackpad: cursor livre (hover)
+- (void)onHover:(UIHoverGestureRecognizer *)rec {
+    if (rec.state != UIGestureRecognizerStateBegan && rec.state != UIGestureRecognizerStateChanged) return;
+    if (self.pointerActive || self.pointerOrbiting || self.pan1Engaged || self.pan2Engaged || self.orbit3Locked || self.multiTouchActive) return;
+    CGPoint pt = [rec locationInView:self];
+    if (self.previewActive) {
+        self.lastPreviewPt = pt;
+        self.hasPreviewPt = YES;
+    }
+    [self moveCursorTo:pt];
+}
+
+// Mouse / trackpad: scroll (rodinha ou 2 dedos no trackpad) -> zoom
+- (void)onScrollPan:(UIPanGestureRecognizer *)rec {
+    // Se o zoom da rodinha/scroll sair invertido, troque 1.0 por -1.0
+    const CGFloat SCROLL_SIGN = 1.0;
+    if (rec.state == UIGestureRecognizerStateBegan || rec.state == UIGestureRecognizerStateChanged) {
+        CGPoint delta = [rec translationInView:self];
+        [rec setTranslation:CGPointZero inView:self];
+        if (fabs(delta.y) > 0.01) {
+            self.scrollAccumY += delta.y * SCROLL_SIGN;
+            int wheel = (int)(self.scrollAccumY * 2.5);
+            if (wheel != 0) {
+                void_input_mouse_wheel(wheel);
+                self.scrollAccumY -= (CGFloat)wheel / 2.5;
+            }
+        }
+    } else if (rec.state == UIGestureRecognizerStateEnded ||
+               rec.state == UIGestureRecognizerStateCancelled ||
+               rec.state == UIGestureRecognizerStateFailed) {
+        self.scrollAccumY = 0.0;
+    }
+}
+
+- (UITouch *)indirectPointerTouchInSet:(NSSet<UITouch *> *)ts {
+    for (UITouch *t in ts) {
+        if (t.type == UITouchTypeIndirectPointer) return t;
+    }
+    return nil;
+}
+
+- (void)releaseAllPointerInputs {
+    if (self.pointerOrbiting) {
+        self.pointerOrbiting = NO;
+        s2_touch_camera_contact(0);
+    }
+    if (self.draggingLeft) {
+        void_input_mouse_button(0, 0);
+        self.draggingLeft = NO;
+    }
+    if (self.pointerActive && self.pointerButton == 1) {
+        void_input_mouse_button(1, 0);
+    }
+    self.pointerActive = NO;
+    self.pointerButton = -1;
+    self.scrollAccumY = 0.0;
+    [self endAllCameraGestures];
+}
+
 - (void)endAllCameraGestures {
     if (self.pan1Engaged || self.pan2Engaged || self.orbit3Locked) {
         s2_touch_camera_contact(0);
@@ -169,6 +250,45 @@ static void pulse_key(uint32_t vk) {
     }];
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e {
+    UITouch *ptr = [self indirectPointerTouchInSet:ts];
+    if (ptr) {
+        atomic_store(&g_preview_touch_state, (void_monotonic_ns() & ~UINT64_C(1)) | 1u);
+        self.touchSeq++;
+        if (self.pan1Engaged || self.pan2Engaged || self.orbit3Locked) [self endAllCameraGestures];
+        if (self.draggingLeft) { void_input_mouse_button(0, 0); self.draggingLeft = NO; }
+
+        CGPoint pt = [ptr locationInView:self];
+        UIEventButtonMask mask = e.buttonMask;
+        NSInteger btn = 0; // 0 = esquerdo (ou tap no trackpad), 1 = direito, 2 = meio
+        if (mask & UIEventButtonMaskSecondary) btn = 1;
+        else if (mask & (UIEventButtonMask)(1 << 2)) btn = 2;
+
+        self.pointerActive = YES;
+        self.pointerButton = btn;
+        self.pointerLastPt = pt;
+
+        if (btn == 2) {
+            self.pointerOrbiting = YES;
+            s2_touch_camera_contact(1);
+            ilog("[ptr] middle button orbit start");
+            return;
+        }
+        [self moveCursorTo:pt];
+        if (btn == 1) {
+            void_input_mouse_button(1, 1);
+            ilog("[ptr] right down");
+        } else {
+            if (self.previewActive) {
+                self.lastPreviewPt = pt;
+                self.hasPreviewPt = YES;
+            }
+            void_input_mouse_button(0, 1);
+            self.draggingLeft = YES;
+            ilog("[ptr] left down");
+        }
+        return;
+    }
+
     atomic_store(&g_preview_touch_state, (void_monotonic_ns() & ~UINT64_C(1)) | 1u);
     self.touchSeq++;
     NSArray<UITouch *> *all = e.allTouches.allObjects;
@@ -216,9 +336,6 @@ static void pulse_key(uint32_t vk) {
     self.previewTouchOnWorld = NO;
     self.startPt = pt;
 
-    // When holding a furniture/object preview in Buy/Build mode:
-    // - Touches on the game UI (e.g. catalog bar) click normally so you can pick another item.
-    // - Touches on the world smoothly move the object ghost WITHOUT panning or auto-dropping!
     if (self.previewActive) {
         int gx = 0, gy = 0; [self mapPoint:pt toX:&gx y:&gy];
         int pick = s2_touch_pick(gx, gy);
@@ -236,7 +353,6 @@ static void pulse_key(uint32_t vk) {
     uint32_t seq = self.touchSeq;
     unsigned ctx = s2_touch_context();
     BOOL inBuildBuy = (ctx == S2_TOUCH_BUY || ctx == S2_TOUCH_BUILD);
-    // Construction/manual mode: hold quickly (160ms). Buy/Build: 260ms. Live: 400ms.
     int64_t holdMs = self.cameraOrbitMode ? 160 : (inBuildBuy ? 260 : 400);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, holdMs * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (self.touchSeq == seq && !self.multiTouchActive && !self.draggingLeft && !self.pan1Engaged && !self.previewTouchOnWorld) {
@@ -247,6 +363,29 @@ static void pulse_key(uint32_t vk) {
     });
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e {
+    if (self.pointerActive) {
+        UITouch *ptr = [self indirectPointerTouchInSet:ts];
+        if (ptr) {
+            CGPoint pt = [ptr locationInView:self];
+            if (self.pointerOrbiting) {
+                CGSize b = self.bounds.size;
+                CGFloat dx = pt.x - self.pointerLastPt.x, dy = pt.y - self.pointerLastPt.y;
+                self.pointerLastPt = pt;
+                float radians = b.width > 0 ? (float)(dx / b.width) * 4.5f : 0.0f;
+                float pitch = b.height > 0 ? (float)(-dy / b.height) * 2.2f : 0.0f;
+                if (radians != 0.0f || pitch != 0.0f) s2_touch_camera(0.0f, 0.0f, radians, 0.0f, pitch);
+            } else {
+                self.pointerLastPt = pt;
+                if (self.previewActive && self.pointerButton == 0) {
+                    self.lastPreviewPt = pt;
+                    self.hasPreviewPt = YES;
+                }
+                [self moveCursorTo:pt];
+            }
+            return;
+        }
+    }
+
     NSArray<UITouch *> *all = e.allTouches.allObjects;
     if (self.orbit3Locked) {
         CGFloat bestMove = 0.0, bestDx = 0.0, bestDy = 0.0;
@@ -292,13 +431,11 @@ static void pulse_key(uint32_t vk) {
             }
             return;
         }
-        // zoom
         CGFloat d = dist - self.lastPinchDist;
         if (fabs(d) >= 4.0) {
             void_input_mouse_wheel((int)(d * 3.0));
             self.lastPinchDist = dist;
         }
-        // arrastar + girar. Se o giro sair invertido, troque 1.0f por -1.0f
         const float ROTATE_SIGN = 1.0f;
         CGPoint n = [self normPoint:c];
         float dx = (float)(n.x - self.pan2LastNorm.x);
@@ -336,6 +473,31 @@ static void pulse_key(uint32_t vk) {
     }
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e {
+    if (self.pointerActive) {
+        UITouch *ptr = [self indirectPointerTouchInSet:ts];
+        if (ptr) {
+            atomic_store(&g_preview_touch_state, void_monotonic_ns() & ~UINT64_C(1));
+            self.touchSeq++;
+            CGPoint pt = [ptr locationInView:self];
+            if (self.pointerOrbiting) {
+                self.pointerOrbiting = NO;
+                s2_touch_camera_contact(0);
+            } else if (self.pointerButton == 1) {
+                [self moveCursorTo:pt];
+                void_input_mouse_button(1, 0);
+            } else {
+                [self moveCursorTo:pt];
+                if (self.draggingLeft) {
+                    void_input_mouse_button(0, 0);
+                    self.draggingLeft = NO;
+                }
+            }
+            self.pointerActive = NO;
+            self.pointerButton = -1;
+            return;
+        }
+    }
+
     atomic_store(&g_preview_touch_state, void_monotonic_ns() & ~UINT64_C(1));
     self.touchSeq++;
     if (self.multiTouchActive) {
@@ -359,14 +521,13 @@ static void pulse_key(uint32_t vk) {
     UITouch *t = [ts anyObject];
     CGPoint pt = t ? [t locationInView:self] : self.startPt;
     if (self.previewTouchOnWorld) {
-        // Keep the ghost positioned where the user lifted their finger; confirm with ✓ or cancel with ✕.
         self.lastPreviewPt = pt;
         self.hasPreviewPt = YES;
         self.previewTouchOnWorld = NO;
         [self moveCursorTo:pt];
         return;
     }
-    if (self.pan1Engaged) { [self endAllCameraGestures]; return; } // arrastou: não clica
+    if (self.pan1Engaged) { [self endAllCameraGestures]; return; }
     [self moveCursorTo:pt];
     if (self.draggingLeft) {
         void_input_mouse_button(0, 0);

@@ -142,6 +142,7 @@ static void start_game_once(void) {
         NSString *extRuntime = [baseSims stringByAppendingPathComponent:@"runtime"];
         NSString *shaderCache = [cacheBase stringByAppendingPathComponent:@"Sims2Shaders_v2"];
         NSString *bundleRuntime = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"runtime"];
+        (void)bundleRuntime;
 
         NSFileManager *fm = [NSFileManager defaultManager];
         [fm createDirectoryAtPath:gamePath withIntermediateDirectories:YES attributes:nil error:nil];
@@ -199,6 +200,76 @@ static void start_game_once(void) {
     });
 }
 
+// Mapeamento de teclado físico genérico (USB / Bluetooth) -> Windows VK_*
+static uint32_t s2_hid_to_vk(UIKeyboardHIDUsage code) {
+    if (code >= UIKeyboardHIDUsageKeyboardA && code <= UIKeyboardHIDUsageKeyboardZ) {
+        return (uint32_t)('A' + (code - UIKeyboardHIDUsageKeyboardA));
+    }
+    if (code >= UIKeyboardHIDUsageKeyboard1 && code <= UIKeyboardHIDUsageKeyboard9) {
+        return (uint32_t)('1' + (code - UIKeyboardHIDUsageKeyboard1));
+    }
+    if (code >= UIKeyboardHIDUsageKeyboardF1 && code <= UIKeyboardHIDUsageKeyboardF12) {
+        return (uint32_t)(0x70 + (code - UIKeyboardHIDUsageKeyboardF1));
+    }
+    if (code >= UIKeyboardHIDUsageKeypad1 && code <= UIKeyboardHIDUsageKeypad9) {
+        return (uint32_t)('1' + (code - UIKeyboardHIDUsageKeypad1));
+    }
+    switch (code) {
+        case UIKeyboardHIDUsageKeyboard0:
+        case UIKeyboardHIDUsageKeypad0:              return '0';
+        case UIKeyboardHIDUsageKeyboardReturnOrEnter:
+        case UIKeyboardHIDUsageKeypadEnter:          return 0x0D; // VK_RETURN
+        case UIKeyboardHIDUsageKeyboardEscape:       return 0x1B; // VK_ESCAPE
+        case UIKeyboardHIDUsageKeyboardDeleteOrBackspace: return 0x08; // VK_BACK
+        case UIKeyboardHIDUsageKeyboardDeleteForward: return 0x2E; // VK_DELETE
+        case UIKeyboardHIDUsageKeyboardTab:          return 0x09; // VK_TAB
+        case UIKeyboardHIDUsageKeyboardSpacebar:     return 0x20; // VK_SPACE
+        case UIKeyboardHIDUsageKeyboardCapsLock:     return 0x14; // VK_CAPITAL
+        case UIKeyboardHIDUsageKeyboardRightArrow:   return 0x27; // VK_RIGHT
+        case UIKeyboardHIDUsageKeyboardLeftArrow:    return 0x25; // VK_LEFT
+        case UIKeyboardHIDUsageKeyboardDownArrow:    return 0x28; // VK_DOWN
+        case UIKeyboardHIDUsageKeyboardUpArrow:      return 0x26; // VK_UP
+        case UIKeyboardHIDUsageKeyboardHome:         return 0x24; // VK_HOME
+        case UIKeyboardHIDUsageKeyboardEnd:          return 0x23; // VK_END
+        case UIKeyboardHIDUsageKeyboardPageUp:       return 0x21; // VK_PRIOR
+        case UIKeyboardHIDUsageKeyboardPageDown:     return 0x22; // VK_NEXT
+        case UIKeyboardHIDUsageKeyboardInsert:       return 0x2D; // VK_INSERT
+        case UIKeyboardHIDUsageKeyboardHyphen:       return 0xBD; // VK_OEM_MINUS
+        case UIKeyboardHIDUsageKeyboardEqualSign:    return 0xBB; // VK_OEM_PLUS
+        case UIKeyboardHIDUsageKeyboardOpenBracket:  return 0xDB; // VK_OEM_4
+        case UIKeyboardHIDUsageKeyboardCloseBracket: return 0xDD; // VK_OEM_6
+        case UIKeyboardHIDUsageKeyboardBackslash:
+        case UIKeyboardHIDUsageKeyboardNonUSPound:   return 0xDC; // VK_OEM_5
+        case UIKeyboardHIDUsageKeyboardNonUSBackslash: return 0xE2; // VK_OEM_102 (ABNT2/ISO)
+        case UIKeyboardHIDUsageKeyboardSemicolon:    return 0xBA; // VK_OEM_1
+        case UIKeyboardHIDUsageKeyboardQuote:        return 0xDE; // VK_OEM_7
+        case UIKeyboardHIDUsageKeyboardGraveAccentAndTilde: return 0xC0; // VK_OEM_3
+        case UIKeyboardHIDUsageKeyboardComma:        return 0xBC; // VK_OEM_COMMA
+        case UIKeyboardHIDUsageKeyboardPeriod:       return 0xBE; // VK_OEM_PERIOD
+        case UIKeyboardHIDUsageKeyboardSlash:        return 0xBF; // VK_OEM_2
+        case UIKeyboardHIDUsageKeypadPlus:           return 0x6B; // VK_ADD
+        case UIKeyboardHIDUsageKeypadHyphen:         return 0x6D; // VK_SUBTRACT
+        case UIKeyboardHIDUsageKeypadAsterisk:       return 0x6A; // VK_MULTIPLY
+        case UIKeyboardHIDUsageKeypadSlash:          return 0x6F; // VK_DIVIDE
+        case UIKeyboardHIDUsageKeypadPeriod:         return 0x6E; // VK_DECIMAL
+        case UIKeyboardHIDUsageKeyboardLeftShift:
+        case UIKeyboardHIDUsageKeyboardRightShift:   return 0x10; // VK_SHIFT
+        case UIKeyboardHIDUsageKeyboardLeftControl:
+        case UIKeyboardHIDUsageKeyboardRightControl: return 0x11; // VK_CONTROL
+        case UIKeyboardHIDUsageKeyboardLeftAlt:
+        case UIKeyboardHIDUsageKeyboardRightAlt:     return 0x12; // VK_MENU
+        default:                                     return 0;
+    }
+}
+
+static BOOL s2_is_navigation_or_mod_vk(uint32_t vk) {
+    if (vk == 0x09 || vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x14 || vk == 0x1B) return YES;
+    if (vk >= 0x21 && vk <= 0x28) return YES;
+    if (vk == 0x2D || vk == 0x2E) return YES;
+    if (vk >= 0x70 && vk <= 0x7B) return YES;
+    return NO;
+}
+
 #import "ios_metal_view.m"
 
 @interface Sims2ViewController : UIViewController <UIGestureRecognizerDelegate>
@@ -211,10 +282,13 @@ static void start_game_once(void) {
 @property (nonatomic, strong) UIImpactFeedbackGenerator *haptics;
 @property (nonatomic, assign) BOOL lastPreviewShown;
 @property (nonatomic, assign) CGPoint lastPan;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *activeHidCodes;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *keyRefCounts;
 @end
 
 @implementation Sims2ViewController
 - (void)loadView { self.view = [[Sims2MetalView alloc] initWithFrame:[UIScreen mainScreen].bounds]; }
+- (BOOL)canBecomeFirstResponder { return YES; }
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b { (void)a; (void)b; return YES; }
@@ -270,6 +344,13 @@ static void start_game_once(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.activeHidCodes = [NSMutableSet set];
+    self.keyRefCounts = [NSMutableDictionary dictionary];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onAppWillResignActive)
+                                                 name:UIApplicationWillResignActiveNotification
+                                               object:nil];
 
     if (@available(iOS 10.0, *)) {
         self.haptics = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
@@ -292,7 +373,6 @@ static void start_game_once(void) {
         [self.toolbar.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-12],
     ]];
 
-    // Floating Build/Buy placement pill stack (matches reference screenshot: § cost, Rotate, Confirm, Cancel)
     UIColor *navyBg = [UIColor colorWithRed:0.15 green:0.25 blue:0.46 alpha:0.93];
     UIColor *lightBg = [UIColor colorWithRed:0.86 green:0.90 blue:0.97 alpha:0.95];
     UIColor *darkFg = [UIColor colorWithRed:0.10 green:0.14 blue:0.24 alpha:1.0];
@@ -342,9 +422,103 @@ static void start_game_once(void) {
     }];
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    // Permite receber teclas de teclado físico sem abrir o teclado virtual
+    if (![self.view isFirstResponder] && ![self isFirstResponder]) {
+        [self becomeFirstResponder];
+    }
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self releaseAllKeyboardKeys];
+    [(Sims2MetalView *)self.view releaseAllPointerInputs];
+}
+
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self.previewTimer invalidate];
     self.previewTimer = nil;
+}
+
+- (void)onAppWillResignActive {
+    [self releaseAllKeyboardKeys];
+    [(Sims2MetalView *)self.view releaseAllPointerInputs];
+}
+
+- (void)releaseAllKeyboardKeys {
+    for (NSNumber *vkNum in [self.keyRefCounts.allKeys copy]) {
+        void_input_key((uint32_t)vkNum.unsignedIntValue, 0);
+    }
+    [self.keyRefCounts removeAllObjects];
+    [self.activeHidCodes removeAllObjects];
+}
+
+- (NSSet<UIPress *> *)handlePhysicalPresses:(NSSet<UIPress *> *)presses isDown:(BOOL)isDown {
+    NSMutableSet<UIPress *> *unhandled = [NSMutableSet set];
+    BOOL textMode = [self.view isFirstResponder];
+
+    for (UIPress *press in presses) {
+        UIKey *key = press.key;
+        if (!key) {
+            [unhandled addObject:press];
+            continue;
+        }
+        // Preserva atalhos do iPadOS (Cmd+Tab, Cmd+H, etc.)
+        if (key.modifierFlags & UIKeyModifierCommand) {
+            [unhandled addObject:press];
+            continue;
+        }
+        UIKeyboardHIDUsage hid = key.keyCode;
+        uint32_t vk = s2_hid_to_vk(hid);
+        if (vk == 0) {
+            [unhandled addObject:press];
+            continue;
+        }
+        BOOL hasCtrlOrAlt = (key.modifierFlags & (UIKeyModifierControl | UIKeyModifierAlternate)) != 0;
+        // Se o teclado virtual (UIKeyInput) estiver aberto para digitação, deixa letras/Enter/Backspace com insertText:
+        if (textMode && !hasCtrlOrAlt && !s2_is_navigation_or_mod_vk(vk)) {
+            [unhandled addObject:press];
+            continue;
+        }
+
+        NSNumber *hidKey = @((NSInteger)hid);
+        NSNumber *vkKey = @(vk);
+        if (isDown) {
+            if ([self.activeHidCodes containsObject:hidKey]) continue;
+            [self.activeHidCodes addObject:hidKey];
+            NSInteger cnt = self.keyRefCounts[vkKey].integerValue;
+            self.keyRefCounts[vkKey] = @(cnt + 1);
+            if (cnt == 0) void_input_key(vk, 1);
+        } else {
+            if (![self.activeHidCodes containsObject:hidKey]) continue;
+            [self.activeHidCodes removeObject:hidKey];
+            NSInteger cnt = self.keyRefCounts[vkKey].integerValue - 1;
+            if (cnt <= 0) {
+                [self.keyRefCounts removeObjectForKey:vkKey];
+                void_input_key(vk, 0);
+            } else {
+                self.keyRefCounts[vkKey] = @(cnt);
+            }
+        }
+    }
+    return unhandled;
+}
+
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    NSSet<UIPress *> *unhandled = [self handlePhysicalPresses:presses isDown:YES];
+    if (unhandled.count > 0) [super pressesBegan:unhandled withEvent:event];
+}
+
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    NSSet<UIPress *> *unhandled = [self handlePhysicalPresses:presses isDown:NO];
+    if (unhandled.count > 0) [super pressesEnded:unhandled withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    NSSet<UIPress *> *unhandled = [self handlePhysicalPresses:presses isDown:NO];
+    if (unhandled.count > 0) [super pressesCancelled:unhandled withEvent:event];
 }
 
 - (void)updatePlacementHUD {
@@ -421,8 +595,13 @@ static void start_game_once(void) {
         case 5: pulse_key('2'); break;
         case 6: pulse_key('3'); break;
         case 7:
-            if ([v isFirstResponder]) [v resignFirstResponder];
-            else [v becomeFirstResponder];
+            if ([v isFirstResponder]) {
+                [v resignFirstResponder];
+                [self becomeFirstResponder];
+            } else {
+                [self releaseAllKeyboardKeys];
+                [v becomeFirstResponder];
+            }
             break;
         case 8:
             for (UIView *sub in self.toolbar.arrangedSubviews) { if (sub != sender) sub.hidden = !sub.hidden; }

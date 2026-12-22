@@ -1,7 +1,9 @@
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <sys/utsname.h>
 #import <zlib.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 static NSString *const S2_WAHADINHO_URL    = @"https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS";
@@ -364,13 +366,28 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 @property (nonatomic, strong) UIProgressView *progressView;
 @property (nonatomic, strong) UILabel *progressTitle;
 @property (nonatomic, strong) UILabel *progressDetail;
+// Easter egg do Plumbob
+@property (nonatomic, strong) UIView *plumbobView;
+@property (nonatomic, strong) CAShapeLayer *plumbobLayer;
+@property (nonatomic, strong) UIView *plumbobEggPill;
+@property (nonatomic, strong) UILabel *plumbobEggLabel;
+@property (nonatomic, strong) NSTimer *plumbobEggTimer;
+@property (nonatomic, assign) NSInteger plumbobTapCount;
+@property (nonatomic, assign) NSInteger plumbobMoodIndex;
 @end
 
 @implementation Sims2LauncherViewController
 
 - (BOOL)prefersStatusBarHidden { return YES; }
 
+- (void)dealloc {
+    [self.plumbobEggTimer invalidate];
+    self.plumbobEggTimer = nil;
+}
+
 - (void)reloadUI {
+    [self.plumbobEggTimer invalidate];
+    self.plumbobEggTimer = nil;
     self.progressOverlay = nil;
     for (UIView *v in self.view.subviews.copy) [v removeFromSuperview];
     [self viewDidLoad];
@@ -536,6 +553,144 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     [[sorted componentsJoinedByString:@"\n"] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
+// Easter egg: chuva temporária de § (Simoleons) na tela do launcher
+- (void)spawnSimoleonRain {
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    if (w <= 0 || h <= 0) return;
+
+    NSArray<UIColor *> *palette = @[
+        [UIColor colorWithRed:0.35 green:0.95 blue:0.48 alpha:1.0],
+        [UIColor colorWithRed:1.00 green:0.86 blue:0.30 alpha:1.0],
+        [UIColor colorWithRed:0.55 green:0.92 blue:1.00 alpha:1.0],
+    ];
+    for (int i = 0; i < 16; i++) {
+        UILabel *coin = [[UILabel alloc] init];
+        coin.text = (i % 4 == 0) ? @"♦" : @"§";
+        coin.font = [UIFont systemFontOfSize:18 + (arc4random_uniform(14)) weight:UIFontWeightBlack];
+        coin.textColor = palette[i % palette.count];
+        coin.userInteractionEnabled = NO;
+        CGFloat startX = (CGFloat)arc4random_uniform((uint32_t)MAX(1, w - 28)) + 14;
+        CGFloat startY = -30.0 - (CGFloat)arc4random_uniform(80);
+        coin.frame = CGRectMake(startX, startY, 32, 32);
+        coin.alpha = 0.95;
+        [self.view addSubview:coin];
+
+        NSTimeInterval delay = (NSTimeInterval)i * 0.06;
+        NSTimeInterval dur = 1.6 + (double)arc4random_uniform(80) / 100.0;
+        CGFloat driftX = (CGFloat)((int)arc4random_uniform(90) - 45);
+        CGFloat spin = (arc4random_uniform(2) == 0 ? 1.0 : -1.0) * (M_PI * 1.5);
+        [UIView animateWithDuration:dur delay:delay options:UIViewAnimationOptionCurveEaseIn animations:^{
+            coin.center = CGPointMake(startX + driftX, h + 40);
+            coin.transform = CGAffineTransformMakeRotation(spin);
+            coin.alpha = 0.0;
+        } completion:^(BOOL finished) {
+            (void)finished;
+            [coin removeFromSuperview];
+        }];
+    }
+}
+
+- (void)onPlumbobTapped {
+    self.plumbobTapCount++;
+    self.plumbobMoodIndex = (self.plumbobMoodIndex + 1) % 5;
+    BOOL motherlode = (self.plumbobTapCount % 5 == 0);
+
+    if (motherlode) {
+        UINotificationFeedbackGenerator *gen = [[UINotificationFeedbackGenerator alloc] init];
+        [gen notificationOccurred:UINotificationFeedbackTypeSuccess];
+    } else {
+        UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+        [gen impactOccurred];
+    }
+
+    // Cores dos humores do Plumbob
+    NSArray<UIColor *> *moodColors = @[
+        UIColor.systemGreenColor,
+        [UIColor colorWithRed:0.96 green:0.83 blue:0.16 alpha:1.0],
+        [UIColor colorWithRed:0.96 green:0.55 blue:0.16 alpha:1.0],
+        [UIColor colorWithRed:0.94 green:0.24 blue:0.24 alpha:1.0],
+        [UIColor colorWithRed:0.55 green:0.91 blue:1.00 alpha:1.0],
+    ];
+    UIColor *targetColor = moodColors[self.plumbobMoodIndex];
+
+    // Animação de giro 3D + pulo no Plumbob
+    CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    pop.values = @[@1.0, @1.28, @0.92, @1.08, @1.0];
+    pop.duration = 0.45;
+    pop.removedOnCompletion = YES;
+    [self.plumbobView.layer addAnimation:pop forKey:@"eggPop"];
+
+    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.y"];
+    spin.fromValue = @0;
+    spin.toValue = @(motherlode ? M_PI * 4.0 : M_PI * 2.0);
+    spin.duration = motherlode ? 0.9 : 0.48;
+    spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    spin.removedOnCompletion = YES;
+    [self.plumbobView.layer addAnimation:spin forKey:@"eggSpin"];
+
+    if (motherlode) {
+        CAKeyframeAnimation *disco = [CAKeyframeAnimation animationWithKeyPath:@"fillColor"];
+        disco.values = @[
+            (id)UIColor.systemGreenColor.CGColor,
+            (id)UIColor.systemYellowColor.CGColor,
+            (id)UIColor.systemPinkColor.CGColor,
+            (id)UIColor.systemCyanColor.CGColor,
+            (id)targetColor.CGColor,
+        ];
+        disco.duration = 1.6;
+        disco.removedOnCompletion = YES;
+        [self.plumbobLayer addAnimation:disco forKey:@"eggDisco"];
+        self.plumbobLayer.fillColor = targetColor.CGColor;
+        self.plumbobLayer.shadowColor = targetColor.CGColor;
+        [self spawnSimoleonRain];
+    } else {
+        self.plumbobLayer.fillColor = targetColor.CGColor;
+        self.plumbobLayer.shadowColor = targetColor.CGColor;
+    }
+
+    NSArray<NSString *> *phrases = @[
+        L(@"Sul Sul!", @"Sul Sul!", @"¡Sul Sul!"),
+        L(@"Reticulando splines…", @"Reticulating splines…", @"Reticulando splines…"),
+        L(@"Dag Dag!", @"Dag Dag!", @"¡Dag Dag!"),
+        L(@"rosebud (+§1.000)", @"rosebud (+§1,000)", @"rosebud (+§1.000)"),
+        L(@"moveObjects on", @"moveObjects on", @"moveObjects on"),
+        L(@"Chum-cha! Hora de salvar", @"Chum-cha! Time to save", @"¡Hora de guardar!"),
+        L(@"boolProp testingCheatsEnabled true", @"boolProp testingCheatsEnabled true", @"boolProp testingCheatsEnabled true"),
+        L(@"kaching (+§1.000)", @"kaching (+§1,000)", @"kaching (+§1.000)"),
+    ];
+    NSString *text = motherlode
+        ? L(@"MOTHERLODE! +§50.000 ✨", @"MOTHERLODE! +§50,000 ✨", @"¡MOTHERLODE! +§50.000 ✨")
+        : phrases[(NSUInteger)(self.plumbobTapCount - 1) % phrases.count];
+
+    self.plumbobEggLabel.text = text;
+    self.plumbobEggLabel.textColor = motherlode
+        ? [UIColor colorWithRed:1.0 green:0.90 blue:0.35 alpha:1.0]
+        : UIColor.whiteColor;
+    self.plumbobEggPill.layer.borderColor = [targetColor colorWithAlphaComponent:0.55].CGColor;
+
+    [UIView animateWithDuration:0.20 animations:^{
+        self.plumbobEggPill.alpha = 1.0;
+        self.plumbobEggPill.transform = CGAffineTransformIdentity;
+    }];
+
+    [self.plumbobEggTimer invalidate];
+    __weak Sims2LauncherViewController *weakSelf = self;
+    self.plumbobEggTimer = [NSTimer scheduledTimerWithTimeInterval:(motherlode ? 2.8 : 2.0) repeats:NO block:^(NSTimer * _Nonnull t) {
+        (void)t;
+        Sims2LauncherViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [UIView animateWithDuration:0.35 animations:^{
+            strongSelf.plumbobEggPill.alpha = 0.0;
+            strongSelf.plumbobEggPill.transform = CGAffineTransformMakeTranslation(0, 6);
+            if (motherlode) {
+                strongSelf.plumbobLayer.fillColor = UIColor.systemGreenColor.CGColor;
+                strongSelf.plumbobLayer.shadowColor = UIColor.greenColor.CGColor;
+            }
+        }];
+    }];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.09 blue:0.17 alpha:1.0];
@@ -583,7 +738,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         [root.trailingAnchor constraintLessThanOrEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-16],
     ]];
 
-    // Header: welcome + device model + plumbob
+    // Header: welcome + device model + interactive plumbob easter egg
     UILabel *titleLbl = [[UILabel alloc] init];
     titleLbl.text = @"The Sims 2";
     titleLbl.font = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy];
@@ -599,13 +754,22 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     subLbl.numberOfLines = 0;
 
     UIView *top = [[UIView alloc] init];
-    [top.heightAnchor constraintEqualToConstant:84].active = YES;
+    top.userInteractionEnabled = YES;
+    [top.heightAnchor constraintEqualToConstant:88].active = YES;
+    CATransform3D persp = CATransform3DIdentity;
+    persp.m34 = -1.0 / 500.0;
+    top.layer.sublayerTransform = persp;
+
     UIView *bob = [[UIView alloc] init];
     bob.translatesAutoresizingMaskIntoConstraints = NO;
+    bob.userInteractionEnabled = YES;
     [top addSubview:bob];
     [NSLayoutConstraint activateConstraints:@[
-        [bob.centerXAnchor constraintEqualToAnchor:top.centerXAnchor], [bob.topAnchor constraintEqualToAnchor:top.topAnchor],
-        [bob.widthAnchor constraintEqualToConstant:44], [bob.heightAnchor constraintEqualToConstant:72]]];
+        [bob.centerXAnchor constraintEqualToAnchor:top.centerXAnchor],
+        [bob.topAnchor constraintEqualToAnchor:top.topAnchor constant:4],
+        [bob.widthAnchor constraintEqualToConstant:44],
+        [bob.heightAnchor constraintEqualToConstant:72],
+    ]];
     UIBezierPath *d = [UIBezierPath bezierPath];
     [d moveToPoint:CGPointMake(22, 0)]; [d addLineToPoint:CGPointMake(44, 36)];
     [d addLineToPoint:CGPointMake(22, 72)]; [d addLineToPoint:CGPointMake(0, 36)]; [d closePath];
@@ -615,8 +779,49 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     gem.shadowColor = UIColor.greenColor.CGColor;
     gem.shadowOpacity = 0.9f; gem.shadowRadius = 14; gem.shadowOffset = CGSizeZero;
     [bob.layer addSublayer:gem];
-    [UIView animateWithDuration:1.4 delay:0 options:UIViewAnimationOptionRepeat | UIViewAnimationOptionAutoreverse
-                     animations:^{ bob.transform = CGAffineTransformMakeTranslation(0, 10); } completion:nil];
+    self.plumbobView = bob;
+    self.plumbobLayer = gem;
+
+    UITapGestureRecognizer *eggTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onPlumbobTapped)];
+    [top addGestureRecognizer:eggTap];
+
+    [UIView animateWithDuration:1.4 delay:0
+                        options:UIViewAnimationOptionRepeat | UIViewAnimationOptionAutoreverse | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ bob.transform = CGAffineTransformMakeTranslation(0, 10); }
+                     completion:nil];
+
+    // Balão discreto do easter egg ao lado do Plumbob
+    UIView *pill = [[UIView alloc] init];
+    pill.translatesAutoresizingMaskIntoConstraints = NO;
+    pill.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
+    pill.layer.cornerRadius = 12;
+    pill.layer.borderWidth = 1;
+    pill.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.18].CGColor;
+    pill.alpha = 0.0;
+    pill.userInteractionEnabled = NO;
+    pill.transform = CGAffineTransformMakeTranslation(0, 6);
+
+    UILabel *eggLbl = [[UILabel alloc] init];
+    eggLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    eggLbl.font = [UIFont boldSystemFontOfSize:11.5];
+    eggLbl.textColor = UIColor.whiteColor;
+    eggLbl.numberOfLines = 2;
+    eggLbl.adjustsFontSizeToFitWidth = YES;
+    eggLbl.minimumScaleFactor = 0.78;
+    [pill addSubview:eggLbl];
+    [top addSubview:pill];
+    [NSLayoutConstraint activateConstraints:@[
+        [eggLbl.topAnchor constraintEqualToAnchor:pill.topAnchor constant:5],
+        [eggLbl.bottomAnchor constraintEqualToAnchor:pill.bottomAnchor constant:-5],
+        [eggLbl.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:10],
+        [eggLbl.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:-10],
+        [pill.leadingAnchor constraintEqualToAnchor:bob.trailingAnchor constant:12],
+        [pill.centerYAnchor constraintEqualToAnchor:bob.centerYAnchor],
+        [pill.trailingAnchor constraintLessThanOrEqualToAnchor:top.trailingAnchor constant:-4],
+    ]];
+    self.plumbobEggPill = pill;
+    self.plumbobEggLabel = eggLbl;
+
     [root addArrangedSubview:top];
     [root addArrangedSubview:titleLbl];
     [root addArrangedSubview:subLbl];
@@ -1080,7 +1285,6 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 
             BOOL ok = (n > 0);
             if (ok) {
-                // ignora metadados do macOS/iOS ao detectar pasta raiz única userdata/
                 NSMutableArray<NSString *> *items = [NSMutableArray array];
                 for (NSString *it in [fm contentsOfDirectoryAtPath:tmp error:nil]) {
                     if ([it isEqualToString:@"__MACOSX"] || [it isEqualToString:@".DS_Store"]) continue;
@@ -1094,7 +1298,6 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
                         src = only;
                     }
                 }
-                // troca segura: guarda userdata antigo até confirmar que o move deu certo
                 NSString *base = s2_sims_base_dir();
                 NSString *userdata = [base stringByAppendingPathComponent:@"userdata"];
                 NSString *prevBak = [base stringByAppendingPathComponent:@"userdata_prev_bak"];
@@ -1135,7 +1338,6 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         return;
     }
 
-    // S2PickerModeGameFiles com barra de progresso byte a byte e checagem de espaço
     [self showProgress:L(@"Importando arquivos…", @"Importing files…", @"Importando archivos…")
                 detail:L(@"Verificando espaço…", @"Checking storage…", @"Verificando espacio…")];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

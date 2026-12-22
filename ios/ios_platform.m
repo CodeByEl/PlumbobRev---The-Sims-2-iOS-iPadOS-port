@@ -132,6 +132,13 @@ static void start_game_once(void) {
         [fm createDirectoryAtPath:shaderCache withIntermediateDirectories:YES attributes:nil error:nil];
         setenv("S2_PROGRAM_CACHE", "0", 1);
 
+        NSString *langFile = [dataPath stringByAppendingPathComponent:@"language.txt"];
+        NSString *savedLang = [NSString stringWithContentsOfFile:langFile encoding:NSUTF8StringEncoding error:nil];
+        savedLang = [savedLang stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ((!savedLang || savedLang.length == 0) && !getenv("S2_STEAM_LANGUAGE") && !getenv("S2_LANGUAGE")) {
+            setenv("S2_STEAM_LANGUAGE", "brazilian", 1);
+        }
+
         NSString *bootLogPath = [baseSims stringByAppendingPathComponent:@"boot.log"];
         freopen(bootLogPath.UTF8String, "w", stderr);
         freopen(bootLogPath.UTF8String, "a", stdout);
@@ -179,6 +186,12 @@ static void start_game_once(void) {
 @interface Sims2ViewController : UIViewController <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UIStackView *toolbar;
 @property (nonatomic, strong) UIButton *orbitBtn;
+@property (nonatomic, strong) UIStackView *placementStack;
+@property (nonatomic, strong) UILabel *placementCostLabel;
+@property (nonatomic, strong) UIStackView *heightRow;
+@property (nonatomic, strong) NSTimer *previewTimer;
+@property (nonatomic, strong) UIImpactFeedbackGenerator *haptics;
+@property (nonatomic, assign) BOOL lastPreviewShown;
 @property (nonatomic, assign) CGPoint lastPan;
 @end
 
@@ -204,11 +217,45 @@ static void start_game_once(void) {
     return b;
 }
 
+- (UIButton *)makeCircleBtn:(NSString *)symbol fallback:(NSString *)fallback size:(CGFloat)size bg:(UIColor *)bg fg:(UIColor *)fg action:(SEL)action {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    b.backgroundColor = bg;
+    b.tintColor = fg;
+    b.layer.cornerRadius = size * 0.5;
+    b.layer.shadowColor = [UIColor blackColor].CGColor;
+    b.layer.shadowOpacity = 0.28f;
+    b.layer.shadowRadius = 6.0f;
+    b.layer.shadowOffset = CGSizeMake(0, 2);
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:size * 0.40 weight:UIImageSymbolWeightSemibold];
+        UIImage *img = [UIImage systemImageNamed:symbol withConfiguration:cfg];
+        if (img) {
+            [b setImage:img forState:UIControlStateNormal];
+        } else {
+            [b setTitle:fallback forState:UIControlStateNormal];
+            [b setTitleColor:fg forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont boldSystemFontOfSize:size * 0.42];
+        }
+    } else {
+        [b setTitle:fallback forState:UIControlStateNormal];
+        [b setTitleColor:fg forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont boldSystemFontOfSize:size * 0.42];
+    }
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [NSLayoutConstraint activateConstraints:@[
+        [b.widthAnchor constraintEqualToConstant:size],
+        [b.heightAnchor constraintEqualToConstant:size],
+    ]];
+    return b;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
 
-
-
+    if (@available(iOS 10.0, *)) {
+        self.haptics = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    }
 
     self.orbitBtn = [self makeHudBtn:@"🎥" tag:9];
     NSArray *items = @[
@@ -226,6 +273,124 @@ static void start_game_once(void) {
         [self.toolbar.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
         [self.toolbar.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-12],
     ]];
+
+    // Floating Build/Buy placement pill stack (matches reference screenshot: § cost, Rotate, Confirm, Cancel)
+    UIColor *navyBg = [UIColor colorWithRed:0.15 green:0.25 blue:0.46 alpha:0.93];
+    UIColor *lightBg = [UIColor colorWithRed:0.86 green:0.90 blue:0.97 alpha:0.95];
+    UIColor *darkFg = [UIColor colorWithRed:0.10 green:0.14 blue:0.24 alpha:1.0];
+
+    self.placementCostLabel = [[UILabel alloc] init];
+    self.placementCostLabel.font = [UIFont boldSystemFontOfSize:17];
+    self.placementCostLabel.textColor = [UIColor whiteColor];
+    self.placementCostLabel.textAlignment = NSTextAlignmentCenter;
+    self.placementCostLabel.shadowColor = [[UIColor blackColor] colorWithAlphaComponent:0.75];
+    self.placementCostLabel.shadowOffset = CGSizeMake(0, 1);
+    self.placementCostLabel.text = @"";
+
+    UIButton *heightUpBtn = [self makeCircleBtn:@"chevron.up" fallback:@"▲" size:36 bg:navyBg fg:[UIColor whiteColor] action:@selector(onHeightUp)];
+    UIButton *heightDownBtn = [self makeCircleBtn:@"chevron.down" fallback:@"▼" size:36 bg:navyBg fg:[UIColor whiteColor] action:@selector(onHeightDown)];
+    self.heightRow = [[UIStackView alloc] initWithArrangedSubviews:@[heightUpBtn, heightDownBtn]];
+    self.heightRow.axis = UILayoutConstraintAxisHorizontal;
+    self.heightRow.spacing = 6;
+    self.heightRow.hidden = YES;
+
+    UIButton *rotateBtn = [self makeCircleBtn:@"arrow.counterclockwise" fallback:@"↻" size:58 bg:navyBg fg:[UIColor whiteColor] action:@selector(onPlacementRotate)];
+    UIButton *confirmBtn = [self makeCircleBtn:@"checkmark" fallback:@"✓" size:58 bg:lightBg fg:darkFg action:@selector(onPlacementConfirm)];
+    UIButton *cancelBtn = [self makeCircleBtn:@"xmark" fallback:@"✕" size:58 bg:lightBg fg:darkFg action:@selector(onPlacementCancel)];
+
+    self.placementStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.placementCostLabel,
+        self.heightRow,
+        rotateBtn,
+        confirmBtn,
+        cancelBtn,
+    ]];
+    self.placementStack.axis = UILayoutConstraintAxisVertical;
+    self.placementStack.alignment = UIStackViewAlignmentCenter;
+    self.placementStack.spacing = 10;
+    self.placementStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.placementStack.hidden = YES;
+    self.placementStack.alpha = 0.0;
+    [self.view addSubview:self.placementStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.placementStack.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-16],
+        [self.placementStack.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-8],
+    ]];
+
+    __weak Sims2ViewController *weakSelf = self;
+    self.previewTimer = [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(NSTimer * _Nonnull t) {
+        (void)t;
+        [weakSelf updatePlacementHUD];
+    }];
+}
+
+- (void)dealloc {
+    [self.previewTimer invalidate];
+    self.previewTimer = nil;
+}
+
+- (void)updatePlacementHUD {
+    Sims2MetalView *v = (Sims2MetalView *)self.view;
+    uint64_t token = s2_touch_tool_token();
+    BOOL active = token && s2_touch_object_preview(token);
+
+    if (active != v.previewActive) {
+        v.previewActive = active;
+        if (!active) {
+            v.hasPreviewPt = NO;
+            v.previewTouchOnWorld = NO;
+        }
+    }
+    v.activeToolToken = active ? token : 0;
+
+    if (active) {
+        int cost = s2_touch_object_cost();
+        if (cost >= 0) {
+            self.placementCostLabel.text = [NSString stringWithFormat:@"§ %d", cost];
+            self.placementCostLabel.hidden = NO;
+        } else {
+            self.placementCostLabel.hidden = YES;
+        }
+        self.heightRow.hidden = !s2_touch_object_height_capable(token);
+    }
+
+    if (active != self.lastPreviewShown) {
+        self.lastPreviewShown = active;
+        if (active) {
+            self.placementStack.hidden = NO;
+            [UIView animateWithDuration:0.16 animations:^{ self.placementStack.alpha = 1.0; }];
+        } else {
+            [UIView animateWithDuration:0.14 animations:^{ self.placementStack.alpha = 0.0; } completion:^(BOOL finished) {
+                (void)finished;
+                if (!self.lastPreviewShown) self.placementStack.hidden = YES;
+            }];
+        }
+    }
+}
+
+- (void)onPlacementRotate {
+    [self.haptics impactOccurred];
+    [(Sims2MetalView *)self.view rotatePlacement];
+}
+
+- (void)onPlacementConfirm {
+    [self.haptics impactOccurred];
+    [(Sims2MetalView *)self.view confirmPlacement];
+}
+
+- (void)onPlacementCancel {
+    [self.haptics impactOccurred];
+    [(Sims2MetalView *)self.view cancelPlacement];
+}
+
+- (void)onHeightUp {
+    [self.haptics impactOccurred];
+    [(Sims2MetalView *)self.view adjustPlacementHeight:1];
+}
+
+- (void)onHeightDown {
+    [self.haptics impactOccurred];
+    [(Sims2MetalView *)self.view adjustPlacementHeight:-1];
 }
 
 - (void)onHudBtn:(UIButton *)sender {
@@ -254,10 +419,9 @@ static void start_game_once(void) {
     }
 }
 
-
-
-
 @end
+
+#import "ios_launcher.m"
 
 @interface Sims2SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property (strong, nonatomic) UIWindow *window;
@@ -266,9 +430,17 @@ static void start_game_once(void) {
 - (void)scene:(UIScene *)s willConnectToSession:(UISceneSession *)sess options:(UISceneConnectionOptions *)opt {
     (void)sess; (void)opt;
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)s];
-    self.window.rootViewController = [[Sims2ViewController alloc] init];
+    Sims2LauncherViewController *launcher = [[Sims2LauncherViewController alloc] init];
+    __weak Sims2SceneDelegate *weakSelf = self;
+    launcher.onPlay = ^{
+        Sims2SceneDelegate *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.window.rootViewController = [[Sims2ViewController alloc] init];
+        [strongSelf.window makeKeyAndVisible];
+        start_game_once();
+    };
+    self.window.rootViewController = launcher;
     [self.window makeKeyAndVisible];
-    start_game_once();
 }
 - (void)sceneWillResignActive:(UIScene *)s { (void)s; atomic_fetch_add(&g_audio_pause_state, 1); }
 - (void)sceneDidBecomeActive:(UIScene *)s { (void)s; atomic_fetch_add(&g_audio_pause_state, 1); }

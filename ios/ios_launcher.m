@@ -1,14 +1,68 @@
 #import <UIKit/UIKit.h>
 #import <sys/utsname.h>
 #import <zlib.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+static NSString *const S2_WAHADINHO_URL    = @"https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS";
+static NSString *const S2_ANDROID_PORT_URL = @"https://github.com/phys-winner/pc_decomp_ts2";
+static NSString *const S2_CODEBYEL_URL     = @"https://github.com/CodeByEl/codebyel";
+static NSString *const S2_REQUIRED_VERSION = @"The Sims 2 Legacy Collection (Steam build 18015495)";
 
 static NSString *s2_sims_base_dir(void) {
     NSString *docDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     return [docDir stringByAppendingPathComponent:@"Sims2"];
 }
 
+static NSString *s2_backups_dir(void) {
+    NSString *dir = [s2_sims_base_dir() stringByAppendingPathComponent:@"backups"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return dir;
+}
+
+static NSString *s2_shader_cache_dir(void) {
+    NSString *cacheBase = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    return [cacheBase stringByAppendingPathComponent:@"Sims2Shaders_v2"];
+}
+
 static uint32_t s2_u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 static uint32_t s2_u32(const uint8_t *p) { return s2_u16(p) | (s2_u16(p + 2) << 16); }
+
+// texto no idioma escolhido no seletor (PT, EN, ES)
+static NSString *L(NSString *pt, NSString *en, NSString *es) {
+    NSString *f = [s2_sims_base_dir() stringByAppendingPathComponent:@"userdata/language.txt"];
+    NSString *v = [NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil];
+    if ([v hasPrefix:@"english"]) return en;
+    if ([v hasPrefix:@"spanish"]) return es;
+    return pt;
+}
+
+static unsigned long long s2_free_disk_bytes(void) {
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfFileSystemForPath:s2_sims_base_dir() error:nil];
+    return [attrs[NSFileSystemFreeSize] unsignedLongLongValue];
+}
+
+static unsigned long long s2_dir_size(NSString *path) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:path isDirectory:&isDir]) return 0;
+    if (!isDir) return [[fm attributesOfItemAtPath:path error:nil][NSFileSize] unsignedLongLongValue];
+    unsigned long long total = 0;
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:path];
+    for (NSString *rel in en) {
+        if ([en.fileAttributes.fileType isEqualToString:NSFileTypeRegular]) {
+            total += en.fileAttributes.fileSize;
+        }
+    }
+    return total;
+}
+
+static NSString *s2_fmt_bytes(unsigned long long bytes) {
+    if (bytes >= 1024ULL * 1024 * 1024) return [NSString stringWithFormat:@"%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0)];
+    if (bytes >= 1024ULL * 1024) return [NSString stringWithFormat:@"%.1f MB", bytes / (1024.0 * 1024.0)];
+    if (bytes >= 1024ULL) return [NSString stringWithFormat:@"%.0f KB", bytes / 1024.0];
+    return [NSString stringWithFormat:@"%llu B", bytes];
+}
 
 // devolve EP1..SP8 se o texto for o nome de um pacote que pode ser importado
 static BOOL s2_is_pack(NSString *c) {
@@ -16,34 +70,139 @@ static BOOL s2_is_pack(NSString *c) {
             containsObject:c.uppercaseString];
 }
 
-// extrai as pastas EPx/SPx de um zip para dest; devolve quantos arquivos gravou (-1 = zip inválido)
-static NSInteger s2_unzip_packs(NSString *zip, NSString *dest) {
+// copia arquivo grande em blocos de 1 MB atualizando o progresso real
+static BOOL s2_copy_file_with_progress(NSString *src,
+                                       NSString *dst,
+                                       unsigned long long fileSize,
+                                       unsigned long long baseDone,
+                                       unsigned long long grandTotal,
+                                       NSString *label,
+                                       void (^progress)(float frac, NSString *detail)) {
+    int inFd = open(src.fileSystemRepresentation, O_RDONLY);
+    if (inFd < 0) return NO;
+    int outFd = open(dst.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (outFd < 0) {
+        close(inFd);
+        return NO;
+    }
+
+    const size_t bufSize = 1024 * 1024;
+    uint8_t *buf = (uint8_t *)malloc(bufSize);
+    if (!buf) {
+        close(inFd);
+        close(outFd);
+        unlink(dst.fileSystemRepresentation);
+        return NO;
+    }
+
+    unsigned long long copied = 0;
+    unsigned long long lastReport = 0;
+    BOOL ok = YES;
+    ssize_t r;
+    while ((r = read(inFd, buf, bufSize)) > 0) {
+        ssize_t written = 0;
+        while (written < r) {
+            ssize_t w = write(outFd, buf + written, (size_t)(r - written));
+            if (w <= 0) { ok = NO; break; }
+            written += w;
+        }
+        if (!ok) break;
+        copied += (unsigned long long)r;
+        if (progress && (copied - lastReport >= 4ULL * 1024 * 1024 || (fileSize > 0 && copied >= fileSize))) {
+            lastReport = copied;
+            double frac = grandTotal > 0 ? (double)(baseDone + copied) / (double)grandTotal : 1.0;
+            if (frac > 1.0) frac = 1.0;
+            NSString *detail = fileSize > 0
+                ? [NSString stringWithFormat:@"%@ — %@ / %@", label, s2_fmt_bytes(copied), s2_fmt_bytes(fileSize)]
+                : [NSString stringWithFormat:@"%@ — %@", label, s2_fmt_bytes(copied)];
+            progress((float)frac, detail);
+        }
+    }
+    if (r < 0) ok = NO;
+
+    free(buf);
+    close(inFd);
+    if (close(outFd) != 0) ok = NO;
+    if (!ok) unlink(dst.fileSystemRepresentation);
+    return ok;
+}
+
+// extrai um zip para dest com mapeamento único, checagem de espaço e barra de progresso
+// retorno: quantidade extraída (>= 0), -1 = zip inválido/Zip64, -2 = espaço insuficiente
+static NSInteger s2_unzip_to_dir(NSString *zip, NSString *dest, BOOL onlyPacks, void (^progress)(float frac, NSString *label)) {
     NSData *z = [NSData dataWithContentsOfFile:zip options:NSDataReadingMappedIfSafe error:nil];
-    const uint8_t *d = z.bytes; NSUInteger len = z.length;
+    const uint8_t *d = z.bytes;
+    NSUInteger len = z.length;
     if (len < 22) return -1;
+
     NSUInteger e = len - 22;
     while (e > 0 && s2_u32(d + e) != 0x06054b50 && len - e < 66000) e--;
     if (s2_u32(d + e) != 0x06054b50) return -1;
-    NSUInteger count = s2_u16(d + e + 10), c = s2_u32(d + e + 16);
-    if (count == 0xFFFF || c == 0xFFFFFFFF) return -1; // zip64 não suportado
-    NSInteger done = 0;
-    for (NSUInteger i = 0; i < count && c + 46 <= len; i++) {
-        @autoreleasepool {
-            uint32_t method = s2_u16(d + c + 10), csize = s2_u32(d + c + 20), usize = s2_u32(d + c + 24);
-            uint32_t nl = s2_u16(d + c + 28), skip = s2_u16(d + c + 30) + s2_u16(d + c + 32), lh = s2_u32(d + c + 42);
-            if (c + 46 + nl > len) return -1;
-            NSString *name = [[NSString alloc] initWithBytes:d + c + 46 length:nl encoding:NSUTF8StringEncoding];
-            c += 46 + nl + skip;
-            NSArray<NSString *> *parts = [[name stringByReplacingOccurrencesOfString:@"\\" withString:@"/"] componentsSeparatedByString:@"/"];
+
+    NSUInteger count = s2_u16(d + e + 10);
+    NSUInteger cdStart = s2_u32(d + e + 16);
+    if (count == 0xFFFF || cdStart == 0xFFFFFFFF) return -1; // zip64 não suportado
+
+    // primeira passada: calcula tamanho descompactado necessário sem mapear o zip duas vezes
+    unsigned long long need = 0;
+    NSUInteger cScan = cdStart;
+    for (NSUInteger i = 0; i < count && cScan <= len && len - cScan >= 46; i++) {
+        uint32_t usize = s2_u32(d + cScan + 24);
+        uint32_t nl = s2_u16(d + cScan + 28);
+        uint32_t skip = s2_u16(d + cScan + 30) + s2_u16(d + cScan + 32);
+        if (nl > len - (cScan + 46) || skip > len - (cScan + 46 + nl)) return -1;
+        NSString *name = [[NSString alloc] initWithBytes:d + cScan + 46 length:nl encoding:NSUTF8StringEncoding];
+        cScan += 46 + nl + skip;
+        if (!name || [name hasPrefix:@"/"] || [name hasPrefix:@"\\"]) continue;
+        NSArray<NSString *> *parts = [[name stringByReplacingOccurrencesOfString:@"\\" withString:@"/"] componentsSeparatedByString:@"/"];
+        if ([parts containsObject:@".."] || [parts containsObject:@"__MACOSX"] || !parts.lastObject.length) continue;
+        if (onlyPacks) {
             NSUInteger k = 0;
             while (k < parts.count && !s2_is_pack(parts[k])) k++;
-            if (k == parts.count || [parts containsObject:@".."] || !parts.lastObject.length) continue;
-            if ((method != 0 && method != 8) || lh + 30 > len) return -1;
-            NSUInteger off = lh + 30 + s2_u16(d + lh + 26) + s2_u16(d + lh + 28);
-            if (off + csize > len) return -1;
-            NSMutableArray *rel = [[parts subarrayWithRange:NSMakeRange(k, parts.count - k)] mutableCopy];
-            rel[0] = [rel[0] uppercaseString];
-            NSString *out = [dest stringByAppendingPathComponent:[NSString pathWithComponents:rel]];
+            if (k < parts.count) need += usize;
+        } else {
+            need += usize;
+        }
+    }
+
+    if (need > 0 && s2_free_disk_bytes() < need + (64ULL * 1024 * 1024)) return -2;
+
+    // segunda passada: extração efetiva
+    NSUInteger c = cdStart;
+    NSInteger done = 0;
+    for (NSUInteger i = 0; i < count && c <= len && len - c >= 46; i++) {
+        @autoreleasepool {
+            uint32_t method = s2_u16(d + c + 10);
+            uint32_t csize  = s2_u32(d + c + 20);
+            uint32_t usize  = s2_u32(d + c + 24);
+            uint32_t nl     = s2_u16(d + c + 28);
+            uint32_t skip   = s2_u16(d + c + 30) + s2_u16(d + c + 32);
+            uint32_t lh     = s2_u32(d + c + 42);
+            if (nl > len - (c + 46) || skip > len - (c + 46 + nl)) return -1;
+
+            NSString *name = [[NSString alloc] initWithBytes:d + c + 46 length:nl encoding:NSUTF8StringEncoding];
+            c += 46 + nl + skip;
+            if (!name || [name hasPrefix:@"/"] || [name hasPrefix:@"\\"]) continue;
+
+            NSArray<NSString *> *parts = [[name stringByReplacingOccurrencesOfString:@"\\" withString:@"/"] componentsSeparatedByString:@"/"];
+            if ([parts containsObject:@".."] || [parts containsObject:@"__MACOSX"] || !parts.lastObject.length) continue;
+
+            NSArray<NSString *> *relParts = parts;
+            if (onlyPacks) {
+                NSUInteger k = 0;
+                while (k < parts.count && !s2_is_pack(parts[k])) k++;
+                if (k == parts.count) continue;
+                NSMutableArray *rel = [[parts subarrayWithRange:NSMakeRange(k, parts.count - k)] mutableCopy];
+                rel[0] = [rel[0] uppercaseString];
+                relParts = rel;
+            }
+            if ((method != 0 && method != 8) || lh > len || len - lh < 30) return -1;
+            NSUInteger headerSkip = 30 + s2_u16(d + lh + 26) + s2_u16(d + lh + 28);
+            if (headerSkip > len - lh) return -1;
+            NSUInteger off = lh + headerSkip;
+            if (csize > len - off) return -1;
+
+            NSString *out = [dest stringByAppendingPathComponent:[NSString pathWithComponents:relParts]];
             [[NSFileManager defaultManager] createDirectoryAtPath:out.stringByDeletingLastPathComponent
                                       withIntermediateDirectories:YES attributes:nil error:nil];
             FILE *f = fopen(out.fileSystemRepresentation, "wb");
@@ -67,9 +226,26 @@ static NSInteger s2_unzip_packs(NSString *zip, NSString *dest) {
             if (fclose(f) != 0) ok = NO;
             if (!ok) { [[NSFileManager defaultManager] removeItemAtPath:out error:nil]; return -1; }
             done++;
+            if (progress && (i == 0 || i == count - 1 || (i % 5) == 0)) {
+                float frac = count > 0 ? (float)(i + 1) / (float)count : 1.0f;
+                NSString *detail = [NSString stringWithFormat:@"%@ (%.0f%%)", relParts.lastObject ?: @"", frac * 100.0f];
+                progress(frac, detail);
+            }
         }
     }
     return done;
+}
+
+// devolve caminho solto da expansão apenas se for EP1..SP8 válido
+static NSString *s2_pack_loose_dir(NSString *code) {
+    if (!code || !s2_is_pack(code)) return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *base = s2_sims_base_dir();
+    for (NSString *root in @[[base stringByAppendingPathComponent:@"game"], base]) {
+        NSString *p = [root stringByAppendingPathComponent:code.uppercaseString];
+        if ([fm fileExistsAtPath:p]) return p;
+    }
+    return nil;
 }
 
 // tamanho por pacote: dentro do game.zip (pelo .zmi) mais arquivos soltos
@@ -106,10 +282,10 @@ static NSString *s2_size_report(void) {
         total += sizes[k].unsignedLongLongValue;
         [out appendFormat:@"%-5s %8.0f MB\n", k.UTF8String, sizes[k].doubleValue / 1e6];
     }
-    [out appendFormat:@"\nTOTAL %8.0f MB", total / 1e6];
+    [out appendFormat:@"\nTOTAL %8.0f MB\n", total / 1e6];
+    [out appendFormat:L(@"LIVRE %8.0f MB", @"FREE  %8.0f MB", @"LIBRE %8.0f MB"), s2_free_disk_bytes() / 1e6];
     return out;
 }
-
 
 static NSString *s2_device_model_name(void) {
     struct utsname sysInfo;
@@ -147,15 +323,6 @@ static BOOL s2_required_files_ready(NSDictionary<NSString *, NSNumber *> **outSt
     return hasZip && hasZmi && hasExe && hasDll;
 }
 
-// texto no idioma escolhido no seletor (PT, EN, ES)
-static NSString *L(NSString *pt, NSString *en, NSString *es) {
-    NSString *f = [s2_sims_base_dir() stringByAppendingPathComponent:@"userdata/language.txt"];
-    NSString *v = [NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil];
-    if ([v hasPrefix:@"english"]) return en;
-    if ([v hasPrefix:@"spanish"]) return es;
-    return pt;
-}
-
 static BOOL s2_pack_installed(NSString *code) {
     NSString *base = s2_sims_base_dir();
     NSString *want = [[code stringByAppendingString:@"/tsdata/"] lowercaseString];
@@ -175,6 +342,12 @@ static BOOL s2_pack_installed(NSString *code) {
     return NO;
 }
 
+typedef NS_ENUM(NSInteger, S2PickerMode) {
+    S2PickerModeGameFiles = 0,
+    S2PickerModePackZip,
+    S2PickerModeRestoreBackup,
+};
+
 @interface Sims2LauncherViewController : UIViewController <UIDocumentPickerDelegate>
 @property (nonatomic, copy) void (^onPlay)(void);
 @property (nonatomic, strong) UIButton *playButton;
@@ -185,16 +358,22 @@ static BOOL s2_pack_installed(NSString *code) {
 @property (nonatomic, strong) NSMutableSet<NSString *> *disabledPacks;
 @property (nonatomic, strong) NSArray<NSString *> *langCodes;
 @property (nonatomic, assign) NSInteger tab;
-@property (nonatomic, assign) BOOL importingPack;
+@property (nonatomic, assign) S2PickerMode pickerMode;
 @property (nonatomic, strong) NSArray<UIView *> *cards;
+@property (nonatomic, strong) UIView *progressOverlay;
+@property (nonatomic, strong) UIProgressView *progressView;
+@property (nonatomic, strong) UILabel *progressTitle;
+@property (nonatomic, strong) UILabel *progressDetail;
 @end
 
 @implementation Sims2LauncherViewController
 
 - (BOOL)prefersStatusBarHidden { return YES; }
 
-- (UIColor *)cardColor {
-    return [UIColor colorWithRed:0.11 green:0.16 blue:0.27 alpha:0.94];
+- (void)reloadUI {
+    self.progressOverlay = nil;
+    for (UIView *v in self.view.subviews.copy) [v removeFromSuperview];
+    [self viewDidLoad];
 }
 
 - (UIView *)makeCard:(NSString *)title content:(NSArray<UIView *> *)views {
@@ -225,9 +404,7 @@ static BOOL s2_pack_installed(NSString *code) {
         t.textColor = [UIColor colorWithRed:0.65 green:0.80 blue:1.0 alpha:1.0];
         [stack addArrangedSubview:t];
     }
-    for (UIView *v in views) {
-        [stack addArrangedSubview:v];
-    }
+    for (UIView *v in views) [stack addArrangedSubview:v];
     [card addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
         [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
@@ -243,11 +420,104 @@ static BOOL s2_pack_installed(NSString *code) {
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:fg forState:UIControlStateNormal];
     b.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.78;
     b.backgroundColor = bg;
     b.layer.cornerRadius = 12;
     [b.heightAnchor constraintEqualToConstant:44].active = YES;
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return b;
+}
+
+- (UIButton *)makeLinkBtn:(NSString *)title urlString:(NSString *)urlStr {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor colorWithRed:0.55 green:0.82 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    b.titleLabel.numberOfLines = 0;
+    b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    b.accessibilityHint = urlStr;
+    [b addTarget:self action:@selector(onOpenLink:) forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (UIButton *)makeIconBtn:(NSString *)symbol fallback:(NSString *)fallback tint:(UIColor *)tint identifier:(NSString *)ident action:(SEL)action {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    if (@available(iOS 13.0, *)) [b setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    else [b setTitle:fallback forState:UIControlStateNormal];
+    b.tintColor = tint;
+    b.accessibilityIdentifier = ident;
+    [b.widthAnchor constraintEqualToConstant:34].active = YES;
+    [b.heightAnchor constraintEqualToConstant:34].active = YES;
+    [b setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [b setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)onOpenLink:(UIButton *)sender {
+    NSString *s = sender.accessibilityHint;
+    NSURL *u = s.length ? [NSURL URLWithString:s] : nil;
+    if (u && [u.scheme hasPrefix:@"http"] && u.host.length > 0) {
+        [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+    }
+}
+
+- (void)showProgress:(NSString *)title detail:(NSString *)detail {
+    if (!self.progressOverlay) {
+        UIView *ov = [[UIView alloc] initWithFrame:self.view.bounds];
+        ov.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.65];
+        ov.translatesAutoresizingMaskIntoConstraints = NO;
+        UIView *box = [self makeCard:@"" content:@[]];
+        UIStackView *st = nil;
+        for (UIView *sub in box.subviews) if ([sub isKindOfClass:UIStackView.class]) st = (UIStackView *)sub;
+        self.progressTitle = [[UILabel alloc] init];
+        self.progressTitle.font = [UIFont boldSystemFontOfSize:16];
+        self.progressTitle.textColor = UIColor.whiteColor;
+        self.progressTitle.textAlignment = NSTextAlignmentCenter;
+        self.progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+        self.progressView.progressTintColor = UIColor.systemGreenColor;
+        self.progressDetail = [[UILabel alloc] init];
+        self.progressDetail.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+        self.progressDetail.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.8];
+        self.progressDetail.textAlignment = NSTextAlignmentCenter;
+        self.progressDetail.numberOfLines = 2;
+        [st addArrangedSubview:self.progressTitle];
+        [st addArrangedSubview:self.progressView];
+        [st addArrangedSubview:self.progressDetail];
+        [ov addSubview:box];
+        [NSLayoutConstraint activateConstraints:@[
+            [box.centerXAnchor constraintEqualToAnchor:ov.centerXAnchor],
+            [box.centerYAnchor constraintEqualToAnchor:ov.centerYAnchor],
+            [box.widthAnchor constraintEqualToConstant:300],
+        ]];
+        self.progressOverlay = ov;
+    }
+    self.progressTitle.text = title;
+    self.progressDetail.text = detail ?: @"";
+    self.progressView.progress = 0.0f;
+    if (!self.progressOverlay.superview) {
+        [self.view addSubview:self.progressOverlay];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.progressOverlay.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+            [self.progressOverlay.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+            [self.progressOverlay.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+            [self.progressOverlay.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        ]];
+    }
+    [self.view bringSubviewToFront:self.progressOverlay];
+}
+
+- (void)updateProgress:(float)frac detail:(NSString *)detail {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.progressView.progress = MAX(0.0f, MIN(1.0f, frac));
+        if (detail) self.progressDetail.text = detail;
+    });
+}
+
+- (void)hideProgress {
+    [self.progressOverlay removeFromSuperview];
+    self.progressOverlay = nil;
 }
 
 - (void)loadDisabledPacks {
@@ -263,8 +533,7 @@ static BOOL s2_pack_installed(NSString *code) {
 - (void)saveDisabledPacks {
     NSString *path = [s2_sims_base_dir() stringByAppendingPathComponent:@"disabled_packs.txt"];
     NSArray *sorted = [[self.disabledPacks allObjects] sortedArrayUsingSelector:@selector(compare:)];
-    NSString *out = [sorted componentsJoinedByString:@"\n"];
-    [out writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [[sorted componentsJoinedByString:@"\n"] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
 - (void)viewDidLoad {
@@ -287,6 +556,7 @@ static BOOL s2_pack_installed(NSString *code) {
     NSString *base = s2_sims_base_dir();
     [fm createDirectoryAtPath:[base stringByAppendingPathComponent:@"game/EP9/TSBin"] withIntermediateDirectories:YES attributes:nil error:nil];
     [fm createDirectoryAtPath:[base stringByAppendingPathComponent:@"userdata"] withIntermediateDirectories:YES attributes:nil error:nil];
+    s2_backups_dir();
     [self loadDisabledPacks];
 
     UIScrollView *scroll = [[UIScrollView alloc] init];
@@ -313,7 +583,7 @@ static BOOL s2_pack_installed(NSString *code) {
         [root.trailingAnchor constraintLessThanOrEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-16],
     ]];
 
-    // Header: welcome + device model
+    // Header: welcome + device model + plumbob
     UILabel *titleLbl = [[UILabel alloc] init];
     titleLbl.text = @"The Sims 2";
     titleLbl.font = [UIFont systemFontOfSize:34 weight:UIFontWeightHeavy];
@@ -351,7 +621,7 @@ static BOOL s2_pack_installed(NSString *code) {
     [root addArrangedSubview:titleLbl];
     [root addArrangedSubview:subLbl];
 
-    // Giant PLAY button
+    // PLAY button
     self.playButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.playButton setTitle:L(@"▶  JOGAR", @"▶  PLAY", @"▶  JUGAR") forState:UIControlStateNormal];
     [self.playButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -372,7 +642,7 @@ static BOOL s2_pack_installed(NSString *code) {
     self.statusBanner.numberOfLines = 0;
     [root addArrangedSubview:self.statusBanner];
 
-    // Import & files status card
+    // Card 0: Arquivos (aba Início)
     self.filesListLabel = [[UILabel alloc] init];
     self.filesListLabel.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightMedium];
     self.filesListLabel.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.90];
@@ -386,9 +656,17 @@ static BOOL s2_pack_installed(NSString *code) {
                                             bg:[[UIColor whiteColor] colorWithAlphaComponent:0.12]
                                             fg:[UIColor whiteColor]
                                         action:@selector(refreshStatus)];
-    [root addArrangedSubview:[self makeCard:L(@"ARQUIVOS DO JOGO", @"GAME FILES", @"ARCHIVOS DEL JUEGO") content:@[self.filesListLabel, importBtn, refreshBtn]]];
+    UIButton *guideBtn = [self makeActionBtn:L(@"Guia de primeiro uso", @"First-time setup guide", @"Guía de primer uso")
+                                          bg:[[UIColor systemTealColor] colorWithAlphaComponent:0.28]
+                                          fg:[UIColor whiteColor]
+                                      action:@selector(onShowGuide)];
+    UIButton *wahaBtn = [self makeLinkBtn:L(@"↗ Abrir repositório do Wahadinho no GitHub",
+                                            @"↗ Open Wahadinho's GitHub repository",
+                                            @"↗ Abrir repositorio de Wahadinho en GitHub")
+                                urlString:S2_WAHADINHO_URL];
+    [root addArrangedSubview:[self makeCard:L(@"ARQUIVOS DO JOGO", @"GAME FILES", @"ARCHIVOS DEL JUEGO") content:@[self.filesListLabel, importBtn, refreshBtn, guideBtn, wahaBtn]]];
 
-    // Language & preferences card
+    // Card 1: Idioma, preferências e limpeza de cache (aba Ajustes)
     self.langCodes = @[@"brazilian", @"portuguese", @"english", @"spanish"];
     self.langControl = [[UISegmentedControl alloc] initWithItems:@[@"PT-BR", @"PT-PT", @"EN", @"ES"]];
     self.langControl.selectedSegmentIndex = [self currentLangIndex];
@@ -407,15 +685,25 @@ static BOOL s2_pack_installed(NSString *code) {
     perfLbl.font = [UIFont systemFontOfSize:13];
     perfLbl.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.85];
     perfLbl.numberOfLines = 0;
+    [perfLbl setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     self.perfSwitch = [[UISwitch alloc] init];
     self.perfSwitch.on = [fm fileExistsAtPath:[base stringByAppendingPathComponent:@"perf_enable"]];
+    [self.perfSwitch setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.perfSwitch setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [self.perfSwitch addTarget:self action:@selector(onPerfChanged) forControlEvents:UIControlEventValueChanged];
     [perfRow addArrangedSubview:perfLbl];
     [perfRow addArrangedSubview:self.perfSwitch];
 
-    [root addArrangedSubview:[self makeCard:L(@"IDIOMA E PREFERÊNCIAS", @"LANGUAGE AND PREFERENCES", @"IDIOMA Y PREFERENCIAS") content:@[self.langControl, perfRow]]];
+    unsigned long long cacheBytes = s2_dir_size(s2_shader_cache_dir())
+                                  + s2_dir_size([base stringByAppendingPathComponent:@"boot.log"])
+                                  + s2_dir_size([base stringByAppendingPathComponent:@"perf.log"]);
+    UIButton *clearCacheBtn = [self makeActionBtn:[NSString stringWithFormat:L(@"Limpar cache (%@)", @"Clear cache (%@)", @"Limpiar caché (%@)"), s2_fmt_bytes(cacheBytes)]
+                                               bg:[UIColor colorWithRed:0.62 green:0.28 blue:0.22 alpha:1.0]
+                                               fg:[UIColor whiteColor]
+                                           action:@selector(onClearCacheTapped)];
+    [root addArrangedSubview:[self makeCard:L(@"IDIOMA E PREFERÊNCIAS", @"LANGUAGE AND PREFERENCES", @"IDIOMA Y PREFERENCIAS") content:@[self.langControl, perfRow, clearCacheBtn]]];
 
-    // Expansions card
+    // Card 2: Expansões com botão de excluir (aba Expansões)
     NSMutableArray<UIView *> *expViews = [NSMutableArray array];
     NSArray<NSArray<NSString *> *> *packs = @[
         @[@"EP1", @"Vida de Universitário"],
@@ -440,19 +728,38 @@ static BOOL s2_pack_installed(NSString *code) {
         UIStackView *row = [[UIStackView alloc] init];
         row.axis = UILayoutConstraintAxisHorizontal;
         row.alignment = UIStackViewAlignmentCenter;
+        row.spacing = 8;
+
         UILabel *lbl = [[UILabel alloc] init];
         lbl.text = [NSString stringWithFormat:@"%@ — %@", code, name];
         lbl.font = [UIFont systemFontOfSize:13];
         lbl.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.88];
+        lbl.numberOfLines = 0;
+        [lbl setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+        [lbl setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+
+        BOOL has = s2_pack_installed(code);
+        BOOL loose = (s2_pack_loose_dir(code) != nil);
+        if (!has) lbl.text = [lbl.text stringByAppendingString:L(@" (não instalado)", @" (not installed)", @" (no instalado)")];
+        [row addArrangedSubview:lbl];
+
+        if (loose) {
+            UIButton *del = [self makeIconBtn:@"trash"
+                                     fallback:@"🗑"
+                                         tint:[UIColor colorWithRed:1.0 green:0.45 blue:0.45 alpha:1.0]
+                                   identifier:code
+                                       action:@selector(onDeletePackTapped:)];
+            [row addArrangedSubview:del];
+        }
+
         UISwitch *sw = [[UISwitch alloc] init];
         sw.tag = (NSInteger)i;
         sw.accessibilityIdentifier = code;
-        BOOL has = s2_pack_installed(code);
         sw.enabled = has;
         sw.on = has && ![self.disabledPacks containsObject:code];
-        if (!has) lbl.text = [lbl.text stringByAppendingString:L(@" (não instalado)", @" (not installed)", @" (no instalado)")];
+        [sw setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [sw setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [sw addTarget:self action:@selector(onPackToggled:) forControlEvents:UIControlEventValueChanged];
-        [row addArrangedSubview:lbl];
         [row addArrangedSubview:sw];
         [expViews addObject:row];
     }
@@ -461,30 +768,87 @@ static BOOL s2_pack_installed(NSString *code) {
                                          fg:[UIColor whiteColor]
                                      action:@selector(onImportPackTapped)]];
     UILabel *expNote = [[UILabel alloc] init];
-    expNote.text = L(@"EP9 é obrigatório para iniciar o jogo. A lista fica salva em Sims2/disabled_packs.txt.", @"EP9 is required to start the game.", @"EP9 es obligatorio para iniciar el juego.");
+    expNote.text = L(@"EP9 é obrigatório para iniciar o jogo. A lixeira remove expansões instaladas como pasta solta (as que estão dentro do game.zip podem ser desativadas pelo botão). Lista salva em Sims2/disabled_packs.txt.",
+                     @"EP9 is required to start the game. Trash removes loose expansion folders (packs inside game.zip can be toggled off). Saved to Sims2/disabled_packs.txt.",
+                     @"EP9 es obligatorio. La papelera elimina expansiones sueltas (las de game.zip se desactivan con el interruptor). Guardado en Sims2/disabled_packs.txt.");
     expNote.font = [UIFont systemFontOfSize:11];
     expNote.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55];
     expNote.numberOfLines = 0;
     [expViews addObject:expNote];
     [root addArrangedSubview:[self makeCard:L(@"EXPANSÕES E COLEÇÕES", @"EXPANSIONS AND STUFF PACKS", @"EXPANSIONES Y ACCESORIOS") content:expViews]];
 
-    // Backup card
-    UIButton *backupBtn = [self makeActionBtn:L(@"Fazer backup dos saves (userdata)", @"Back up saves (userdata)", @"Copia de seguridad de partidas")
-                                           bg:[UIColor colorWithRed:0.18 green:0.50 blue:0.46 alpha:1.0]
-                                           fg:[UIColor whiteColor]
-                                       action:@selector(onBackupTapped)];
-    [root addArrangedSubview:[self makeCard:@"BACKUP" content:@[backupBtn]]];
+    // Card 3: Backups (criar, restaurar e listar) — aba Saves
+    NSMutableArray<UIView *> *saveViews = [NSMutableArray array];
+    [saveViews addObject:[self makeActionBtn:L(@"Fazer backup dos saves (userdata)", @"Back up saves (userdata)", @"Copia de seguridad de partidas")
+                                          bg:[UIColor colorWithRed:0.18 green:0.50 blue:0.46 alpha:1.0]
+                                          fg:[UIColor whiteColor]
+                                      action:@selector(onBackupTapped)]];
+    [saveViews addObject:[self makeActionBtn:L(@"Restaurar backup (.zip)", @"Restore backup (.zip)", @"Restaurar copia (.zip)")
+                                          bg:[UIColor colorWithRed:0.20 green:0.42 blue:0.82 alpha:1.0]
+                                          fg:[UIColor whiteColor]
+                                      action:@selector(onRestoreBackupPickerTapped)]];
 
-    // Credits card
+    UILabel *listTitle = [[UILabel alloc] init];
+    listTitle.text = L(@"Backups salvos no app:", @"Saved backups:", @"Copias guardadas:");
+    listTitle.font = [UIFont boldSystemFontOfSize:13];
+    listTitle.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.85];
+    [saveViews addObject:listTitle];
+
+    NSString *bdir = s2_backups_dir();
+    NSArray<NSString *> *bfiles = [[fm contentsOfDirectoryAtPath:bdir error:nil]
+        filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *f, id _) {
+            return [f.lowercaseString hasSuffix:@".zip"];
+        }]];
+    bfiles = [bfiles sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) { return [b compare:a]; }];
+
+    if (bfiles.count == 0) {
+        UILabel *empty = [[UILabel alloc] init];
+        empty.text = L(@"Nenhum backup salvo ainda.", @"No backups saved yet.", @"Aún no hay copias guardadas.");
+        empty.font = [UIFont systemFontOfSize:12];
+        empty.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55];
+        [saveViews addObject:empty];
+    } else {
+        for (NSString *fname in bfiles) {
+            NSString *fpath = [bdir stringByAppendingPathComponent:fname];
+            unsigned long long fsize = s2_dir_size(fpath);
+            UIStackView *row = [[UIStackView alloc] init];
+            row.axis = UILayoutConstraintAxisHorizontal;
+            row.alignment = UIStackViewAlignmentCenter;
+            row.spacing = 6;
+
+            UILabel *bl = [[UILabel alloc] init];
+            bl.text = [NSString stringWithFormat:@"%@\n%@", fname, s2_fmt_bytes(fsize)];
+            bl.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+            bl.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.9];
+            bl.numberOfLines = 2;
+            [bl setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+            [bl setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+            [row addArrangedSubview:bl];
+
+            [row addArrangedSubview:[self makeIconBtn:@"square.and.arrow.up" fallback:@"↗" tint:UIColor.systemTealColor identifier:fpath action:@selector(onShareBackupItem:)]];
+            [row addArrangedSubview:[self makeIconBtn:@"arrow.counterclockwise" fallback:@"↺" tint:UIColor.systemGreenColor identifier:fpath action:@selector(onRestoreBackupItem:)]];
+            [row addArrangedSubview:[self makeIconBtn:@"trash" fallback:@"🗑" tint:[UIColor colorWithRed:1.0 green:0.45 blue:0.45 alpha:1.0] identifier:fpath action:@selector(onDeleteBackupItem:)]];
+            [saveViews addObject:row];
+        }
+    }
+    [root addArrangedSubview:[self makeCard:@"BACKUP & SAVES" content:saveViews]];
+
+    // Card 4: Créditos (aba Saves)
     UILabel *credits = [[UILabel alloc] init];
-    credits.text = L(@"• Port iOS: Wahadinho\n• ANGLE Metal (iOS): jm2/angle-ios\n• Melhorias e Launcher: CodeByEl",
-                     @"• iOS port: Wahadinho\n• ANGLE Metal (iOS): jm2/angle-ios\n• Improvements and launcher: CodeByEl",
-                     @"• Port iOS: Wahadinho\n• ANGLE Metal (iOS): jm2/angle-ios\n• Mejoras y launcher: CodeByEl");
+    credits.text = L(@"• Port iOS original: Wahadinho\n• Inspiração principal (port Android): phys-winner/pc_decomp_ts2\n• Melhorias, Launcher e Otimização: CodeByEl\n• ANGLE Metal (iOS): jm2/angle-ios",
+                     @"• Original iOS port: Wahadinho\n• Main inspiration (Android port): phys-winner/pc_decomp_ts2\n• Improvements, Launcher & Optimization: CodeByEl\n• ANGLE Metal (iOS): jm2/angle-ios",
+                     @"• Port iOS original: Wahadinho\n• Inspiración principal (port Android): phys-winner/pc_decomp_ts2\n• Mejoras, Launcher y Optimización: CodeByEl\n• ANGLE Metal (iOS): jm2/angle-ios");
     credits.font = [UIFont systemFontOfSize:12];
-    credits.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.75];
+    credits.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.80];
     credits.numberOfLines = 0;
-    [root addArrangedSubview:[self makeCard:L(@"CRÉDITOS", @"CREDITS", @"CRÉDITOS") content:@[credits]]];
+    [root addArrangedSubview:[self makeCard:L(@"CRÉDITOS", @"CREDITS", @"CRÉDITOS") content:@[
+        credits,
+        [self makeLinkBtn:@"↗ GitHub — Wahadinho (Port iOS)" urlString:S2_WAHADINHO_URL],
+        [self makeLinkBtn:@"↗ GitHub — CodeByEl (Launcher & Otimização)" urlString:S2_CODEBYEL_URL],
+        [self makeLinkBtn:@"↗ GitHub — pc_decomp_ts2 (Port Android)" urlString:S2_ANDROID_PORT_URL],
+    ]]];
 
+    // Card 5: Tamanho (aba Tamanho)
     UILabel *sizeLbl = [[UILabel alloc] init];
     sizeLbl.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightMedium];
     sizeLbl.textColor = UIColor.whiteColor;
@@ -498,7 +862,7 @@ static BOOL s2_pack_installed(NSString *code) {
 
     NSMutableArray<UIView *> *cards = [NSMutableArray array];
     for (UIView *v in root.arrangedSubviews) if ([v.subviews.firstObject isKindOfClass:UIVisualEffectView.class]) [cards addObject:v];
-    self.cards = cards; // ordem: arquivos, ajustes, expansões, backup, créditos
+    self.cards = cards; // ordem: arquivos, ajustes, expansões, backups, créditos, tamanho
     UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[
         L(@"Início", @"Home", @"Inicio"), L(@"Expansões", @"Expansions", @"Expansiones"),
         L(@"Ajustes", @"Settings", @"Ajustes"), @"Saves", L(@"Tamanho", @"Size", @"Tamaño")]];
@@ -528,18 +892,39 @@ static BOOL s2_pack_installed(NSString *code) {
     NSString *langFile = [s2_sims_base_dir() stringByAppendingPathComponent:@"userdata/language.txt"];
     [code writeToFile:langFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
     setenv("S2_STEAM_LANGUAGE", code.UTF8String, 1);
-    for (UIView *v in self.view.subviews.copy) [v removeFromSuperview];
-    [self viewDidLoad]; // redesenha no novo idioma
+    [self reloadUI];
 }
 
 - (void)onPerfChanged {
     NSString *flag = [s2_sims_base_dir() stringByAppendingPathComponent:@"perf_enable"];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if (self.perfSwitch.on) {
-        [@"" writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    } else {
-        [fm removeItemAtPath:flag error:nil];
-    }
+    if (self.perfSwitch.on) [@"" writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    else [[NSFileManager defaultManager] removeItemAtPath:flag error:nil];
+}
+
+- (void)onClearCacheTapped {
+    NSString *base = s2_sims_base_dir();
+    NSString *shaders = s2_shader_cache_dir();
+    NSString *bootLog = [base stringByAppendingPathComponent:@"boot.log"];
+    NSString *perfLog = [base stringByAppendingPathComponent:@"perf.log"];
+    unsigned long long bytes = s2_dir_size(shaders) + s2_dir_size(bootLog) + s2_dir_size(perfLog);
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Limpar cache", @"Clear cache", @"Limpiar caché")
+        message:[NSString stringWithFormat:L(@"Isso apaga o cache de shaders e os logs (%@). Seus saves e arquivos do jogo não são afetados.",
+                                             @"This deletes shader cache and logs (%@). Your saves and game files are safe.",
+                                             @"Esto borra el caché de shaders y los logs (%@). Tus partidas no se borran."), s2_fmt_bytes(bytes)]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Cancelar", @"Cancel", @"Cancelar") style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Limpar", @"Clear", @"Limpiar") style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull a) {
+        (void)a;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        [fm removeItemAtPath:shaders error:nil];
+        [fm removeItemAtPath:bootLog error:nil];
+        [fm removeItemAtPath:perfLog error:nil];
+        [fm createDirectoryAtPath:shaders withIntermediateDirectories:YES attributes:nil error:nil];
+        [self reloadUI];
+        [self showAlert:L(@"Cache limpo", @"Cache cleared", @"Caché limpio")
+                message:[NSString stringWithFormat:L(@"Espaço liberado: %@", @"Freed: %@", @"Espacio liberado: %@"), s2_fmt_bytes(bytes)]];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)onPackToggled:(UISwitch *)sw {
@@ -548,6 +933,43 @@ static BOOL s2_pack_installed(NSString *code) {
     if (sw.on) [self.disabledPacks removeObject:code];
     else [self.disabledPacks addObject:code];
     [self saveDisabledPacks];
+}
+
+- (void)onDeletePackTapped:(UIButton *)sender {
+    NSString *code = sender.accessibilityIdentifier;
+    NSString *dir = code ? s2_pack_loose_dir(code) : nil;
+    if (!dir) return;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:L(@"Excluir %@", @"Delete %@", @"Eliminar %@"), code]
+        message:[NSString stringWithFormat:L(@"Remover a pasta %@ (%@)? Isso não pode ser desfeito.",
+                                             @"Delete folder %@ (%@)? This cannot be undone.",
+                                             @"¿Eliminar la carpeta %@ (%@)? Esta acción no se puede deshacer."), code, s2_fmt_bytes(s2_dir_size(dir))]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Cancelar", @"Cancel", @"Cancelar") style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Excluir", @"Delete", @"Eliminar") style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull a) {
+        (void)a;
+        [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+        [self.disabledPacks removeObject:code];
+        [self saveDisabledPacks];
+        [self reloadUI];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)onShowGuide {
+    NSString *msg = [NSString stringWithFormat:
+        L(@"1) Versão compatível:\n%@\n\n2) Arquivos necessários (conforme o GitHub do Wahadinho):\n• game.zip\n• game.zmi\n• Sims2EP9.exe\n• ijl15.dll\n\n3) Como obter e importar:\nConsulte as instruções completas no repositório do Wahadinho para gerar/preparar os arquivos da versão correta. Depois toque em \"Importar arquivos\" na aba Início e selecione os 4 arquivos — o launcher coloca cada um na pasta certa automaticamente.\n\n4) Expansões:\nNa aba Expansões, importe um .zip contendo pastas EPx/SPx.\n\n5) Espaço livre:\nMantenha alguns GB livres antes de importar ou restaurar backups.",
+          @"1) Compatible version:\n%@\n\n2) Required files (per Wahadinho's GitHub):\n• game.zip\n• game.zmi\n• Sims2EP9.exe\n• ijl15.dll\n\n3) How to prepare and import:\nFollow the full setup instructions in Wahadinho's repository for the matching version. Then tap \"Import files\" on Home and select all 4 files — the launcher places each one automatically.\n\n4) Expansions:\nOn the Expansions tab, import a .zip containing EPx/SPx folders.\n\n5) Free space:\nKeep a few GB free before importing or restoring backups.",
+          @"1) Versión compatible:\n%@\n\n2) Archivos necesarios (según el GitHub de Wahadinho):\n• game.zip\n• game.zmi\n• Sims2EP9.exe\n• ijl15.dll\n\n3) Cómo preparar e importar:\nSigue las instrucciones completas en el repositorio de Wahadinho para la versión compatible. Luego toca \"Importar archivos\" en Inicio y selecciona los 4 archivos.\n\n4) Expansiones:\nEn la pestaña Expansiones, importa un .zip con carpetas EPx/SPx.\n\n5) Espacio libre:\nMantén varios GB libres antes de importar o restaurar."),
+        S2_REQUIRED_VERSION];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Guia de primeiro uso", @"First-time guide", @"Guía de primer uso")
+        message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Abrir GitHub do Wahadinho", @"Open Wahadinho's GitHub", @"Abrir GitHub de Wahadinho") style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull a) {
+        (void)a;
+        NSURL *u = [NSURL URLWithString:S2_WAHADINHO_URL];
+        if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)refreshStatus {
@@ -569,7 +991,7 @@ static BOOL s2_pack_installed(NSString *code) {
     } else {
         self.playButton.alpha = 0.65;
         self.playButton.backgroundColor = [UIColor colorWithRed:0.45 green:0.48 blue:0.55 alpha:1.0];
-        self.statusBanner.text = L(@"Faltam arquivos do jogo. Importe acima ou copie para Arquivos → The Sims 2 → Sims2/.", @"Game files are missing. Import them or copy them to Sims2/.", @"Faltan archivos del juego. Impórtalos o cópialos en Sims2/.");
+        self.statusBanner.text = L(@"Faltam arquivos do jogo. Importe acima ou veja o Guia de primeiro uso.", @"Game files are missing. Import above or check the First-time guide.", @"Faltan archivos. Impórtalos o abre la Guía.");
         self.statusBanner.textColor = [UIColor colorWithRed:1.0 green:0.78 blue:0.35 alpha:1.0];
     }
 }
@@ -590,85 +1012,210 @@ static BOOL s2_pack_installed(NSString *code) {
     if (self.onPlay) self.onPlay();
 }
 
-- (void)onImportPackTapped {
-    [self onImportTapped];
-    self.importingPack = YES;
+- (void)presentPickerForMode:(S2PickerMode)mode multiple:(BOOL)multiple {
+    self.pickerMode = mode;
+    NSArray *types = (mode == S2PickerModeGameFiles)
+        ? @[@"public.item", @"public.data", @"public.zip-archive"]
+        : @[@"public.zip-archive", @"public.item"];
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:types inMode:UIDocumentPickerModeImport];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = multiple;
+    [self presentViewController:picker animated:YES completion:nil];
 }
+
+- (void)onImportTapped { [self presentPickerForMode:S2PickerModeGameFiles multiple:YES]; }
+- (void)onImportPackTapped { [self presentPickerForMode:S2PickerModePackZip multiple:YES]; }
+- (void)onRestoreBackupPickerTapped { [self presentPickerForMode:S2PickerModeRestoreBackup multiple:NO]; }
 
 - (void)installPacks:(NSArray<NSURL *> *)urls {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:L(@"Extraindo…", @"Extracting…", @"Extrayendo…")
-        message:L(@"Não feche o app.", @"Keep the app open.", @"No cierres la app.") preferredStyle:UIAlertControllerStyleAlert];
-    [self presentViewController:wait animated:YES completion:^{
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSInteger total = 0; BOOL bad = NO;
-            for (NSURL *url in urls) {
-                BOOL scoped = [url startAccessingSecurityScopedResource];
-                NSInteger n = s2_unzip_packs(url.path, [s2_sims_base_dir() stringByAppendingPathComponent:@"game"]);
-                if (scoped) [url stopAccessingSecurityScopedResource];
-                if (n < 0) bad = YES; else total += n;
-            }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [wait dismissViewControllerAnimated:YES completion:^{
-                    for (UIView *v in self.view.subviews.copy) [v removeFromSuperview];
-                    [self viewDidLoad];
-                    NSString *msg = bad
-                        ? L(@"Falhou: zip inválido ou sem espaço. Importe de novo.", @"Failed: bad zip or no space. Import again.", @"Error: zip inválido o sin espacio.")
-                        : [NSString stringWithFormat:L(@"%ld arquivos extraídos.", @"%ld files extracted.", @"%ld archivos extraídos."), (long)total];
-                    [self showAlert:L(@"Expansão", @"Expansion", @"Expansión") message:msg];
-                }];
+    [self showProgress:L(@"Extraindo expansão…", @"Extracting expansion…", @"Extrayendo expansión…")
+                detail:L(@"Preparando…", @"Preparing…", @"Preparando…")];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSInteger total = 0; BOOL bad = NO; BOOL noSpace = NO;
+        for (NSURL *url in urls) {
+            BOOL scoped = [url startAccessingSecurityScopedResource];
+            NSInteger n = s2_unzip_to_dir(url.path, [s2_sims_base_dir() stringByAppendingPathComponent:@"game"], YES, ^(float frac, NSString *label) {
+                [self updateProgress:frac detail:label];
             });
+            if (scoped) [url stopAccessingSecurityScopedResource];
+            if (n == -2) noSpace = YES;
+            else if (n < 0) bad = YES;
+            else total += n;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self hideProgress];
+            [self reloadUI];
+            NSString *msg;
+            if (noSpace) msg = [NSString stringWithFormat:L(@"Espaço insuficiente! Livre: %@", @"Not enough storage! Free: %@", @"¡Espacio insuficiente! Libre: %@"), s2_fmt_bytes(s2_free_disk_bytes())];
+            else if (bad) msg = L(@"Falhou: zip inválido ou Zip64 não suportado.", @"Failed: invalid zip or unsupported Zip64.", @"Error: zip inválido o Zip64.");
+            else if (total == 0) msg = L(@"Nenhuma pasta EPx/SPx compatível foi encontrada nesse .zip.", @"No compatible EPx/SPx folder was found in that .zip.", @"No se encontró ninguna carpeta EPx/SPx compatible.");
+            else msg = [NSString stringWithFormat:L(@"%ld arquivos extraídos.", @"%ld files extracted.", @"%ld archivos extraídos."), (long)total];
+            [self showAlert:L(@"Expansão", @"Expansion", @"Expansión") message:msg];
         });
-    }];
+    });
 }
 
-- (void)onImportTapped {
-    self.importingPack = NO;
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initWithDocumentTypes:@[@"public.item", @"public.data", @"public.zip-archive"]
-                       inMode:UIDocumentPickerModeImport];
-    picker.delegate = self;
-    picker.allowsMultipleSelection = YES;
-    [self presentViewController:picker animated:YES completion:nil];
+- (void)restoreBackupFromPath:(NSString *)zipPath scopedURL:(NSURL *)scopedURL {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Restaurar backup", @"Restore backup", @"Restaurar copia")
+        message:L(@"Isso vai substituir os saves atuais em Sims2/userdata pelo conteúdo deste .zip. Continuar?",
+                  @"This will replace current saves in Sims2/userdata with this .zip. Continue?",
+                  @"Esto reemplazará las partidas actuales en Sims2/userdata. ¿Continuar?")
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Cancelar", @"Cancel", @"Cancelar") style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Restaurar", @"Restore", @"Restaurar") style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull a) {
+        (void)a;
+        [self showProgress:L(@"Restaurando saves…", @"Restoring saves…", @"Restaurando partidas…")
+                    detail:L(@"Extraindo…", @"Extracting…", @"Extrayendo…")];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            BOOL scoped = scopedURL ? [scopedURL startAccessingSecurityScopedResource] : NO;
+            NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"s2_restore_tmp"];
+            NSFileManager *fm = [NSFileManager defaultManager];
+            [fm removeItemAtPath:tmp error:nil];
+            [fm createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
+
+            NSInteger n = s2_unzip_to_dir(zipPath, tmp, NO, ^(float frac, NSString *label) {
+                [self updateProgress:frac detail:label];
+            });
+            if (scoped) [scopedURL stopAccessingSecurityScopedResource];
+
+            BOOL ok = (n > 0);
+            if (ok) {
+                // ignora metadados do macOS/iOS ao detectar pasta raiz única userdata/
+                NSMutableArray<NSString *> *items = [NSMutableArray array];
+                for (NSString *it in [fm contentsOfDirectoryAtPath:tmp error:nil]) {
+                    if ([it isEqualToString:@"__MACOSX"] || [it isEqualToString:@".DS_Store"]) continue;
+                    [items addObject:it];
+                }
+                NSString *src = tmp;
+                if (items.count == 1) {
+                    NSString *only = [tmp stringByAppendingPathComponent:items[0]];
+                    BOOL isDir = NO;
+                    if ([fm fileExistsAtPath:only isDirectory:&isDir] && isDir && [[items[0] lowercaseString] isEqualToString:@"userdata"]) {
+                        src = only;
+                    }
+                }
+                // troca segura: guarda userdata antigo até confirmar que o move deu certo
+                NSString *base = s2_sims_base_dir();
+                NSString *userdata = [base stringByAppendingPathComponent:@"userdata"];
+                NSString *prevBak = [base stringByAppendingPathComponent:@"userdata_prev_bak"];
+                [fm removeItemAtPath:prevBak error:nil];
+                BOOL movedOld = NO;
+                if ([fm fileExistsAtPath:userdata]) {
+                    movedOld = [fm moveItemAtPath:userdata toPath:prevBak error:nil];
+                }
+                ok = [fm moveItemAtPath:src toPath:userdata error:nil];
+                if (ok) {
+                    if (movedOld) [fm removeItemAtPath:prevBak error:nil];
+                } else if (movedOld) {
+                    [fm moveItemAtPath:prevBak toPath:userdata error:nil];
+                }
+            }
+            [fm removeItemAtPath:tmp error:nil];
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self hideProgress];
+                [self reloadUI];
+                if (n == -2) [self showAlert:L(@"Espaço insuficiente", @"Not enough space", @"Sin espacio")
+                                     message:[NSString stringWithFormat:L(@"Livre agora: %@", @"Free now: %@", @"Libre: %@"), s2_fmt_bytes(s2_free_disk_bytes())]];
+                else if (ok) [self showAlert:L(@"Backup restaurado", @"Backup restored", @"Copia restaurada")
+                                     message:[NSString stringWithFormat:L(@"%ld arquivos restaurados.", @"%ld files restored.", @"%ld archivos restaurados."), (long)n]];
+                else [self showAlert:L(@"Erro", @"Error", @"Error")
+                             message:L(@"Não foi possível restaurar o backup (zip inválido ou vazio). Seus saves anteriores foram preservados.", @"Could not restore backup (invalid or empty zip). Previous saves were kept.", @"No se pudo restaurar la copia. Tus partidas anteriores se conservaron.")];
+            });
+        });
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     (void)controller;
-    if (self.importingPack) { [self installPacks:urls]; return; }
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *base = s2_sims_base_dir();
-    NSString *tsBin = [base stringByAppendingPathComponent:@"game/EP9/TSBin"];
-    [fm createDirectoryAtPath:tsBin withIntermediateDirectories:YES attributes:nil error:nil];
-
-    NSMutableArray<NSString *> *copied = [NSMutableArray array];
-    NSMutableArray<NSString *> *failed = [NSMutableArray array];
-
-    for (NSURL *url in urls) {
-        BOOL scoped = [url startAccessingSecurityScopedResource];
-        NSString *name = url.lastPathComponent;
-        NSString *lower = name.lowercaseString;
-        NSString *destDir = base;
-        if ([lower isEqualToString:@"sims2ep9.exe"] || [lower isEqualToString:@"ijl15.dll"]) {
-            destDir = tsBin;
-        }
-        NSString *destPath = [destDir stringByAppendingPathComponent:name];
-        [fm removeItemAtPath:destPath error:nil];
-        NSError *err = nil;
-        if ([fm copyItemAtURL:url toURL:[NSURL fileURLWithPath:destPath] error:&err]) {
-            [copied addObject:name];
-        } else {
-            [failed addObject:[NSString stringWithFormat:@"%@ (%@)", name, err.localizedDescription ?: @"erro"]];
-        }
-        if (scoped) [url stopAccessingSecurityScopedResource];
+    if (self.pickerMode == S2PickerModePackZip) { [self installPacks:urls]; return; }
+    if (self.pickerMode == S2PickerModeRestoreBackup) {
+        if (urls.firstObject) [self restoreBackupFromPath:urls.firstObject.path scopedURL:urls.firstObject];
+        return;
     }
-    [self refreshStatus];
-    NSString *msg = [NSString stringWithFormat:@"Importados: %@%@",
-                     copied.count ? [copied componentsJoinedByString:@", "] : @"nenhum",
-                     failed.count ? [NSString stringWithFormat:@"\nFalhas: %@", [failed componentsJoinedByString:@", "]] : @""];
-    [self showAlert:L(@"Importação concluída", @"Import finished", @"Importación terminada") message:msg];
+
+    // S2PickerModeGameFiles com barra de progresso byte a byte e checagem de espaço
+    [self showProgress:L(@"Importando arquivos…", @"Importing files…", @"Importando archivos…")
+                detail:L(@"Verificando espaço…", @"Checking storage…", @"Verificando espacio…")];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *base = s2_sims_base_dir();
+        NSString *tsBin = [base stringByAppendingPathComponent:@"game/EP9/TSBin"];
+        [fm createDirectoryAtPath:tsBin withIntermediateDirectories:YES attributes:nil error:nil];
+
+        NSMutableArray<NSNumber *> *scopedFlags = [NSMutableArray arrayWithCapacity:urls.count];
+        NSMutableArray<NSNumber *> *fileSizes = [NSMutableArray arrayWithCapacity:urls.count];
+        unsigned long long grandTotal = 0;
+        for (NSURL *url in urls) {
+            BOOL s = [url startAccessingSecurityScopedResource];
+            [scopedFlags addObject:@(s)];
+            unsigned long long sz = s2_dir_size(url.path);
+            [fileSizes addObject:@(sz)];
+            grandTotal += sz;
+        }
+
+        NSMutableArray<NSString *> *copied = [NSMutableArray array];
+        NSMutableArray<NSString *> *failed = [NSMutableArray array];
+        BOOL noSpace = NO;
+        unsigned long long doneBytes = 0;
+
+        for (NSUInteger i = 0; i < urls.count; i++) {
+            NSURL *url = urls[i];
+            NSString *name = url.lastPathComponent;
+            unsigned long long fsize = fileSizes[i].unsignedLongLongValue;
+
+            if (fsize > 0 && s2_free_disk_bytes() < fsize + (64ULL * 1024 * 1024)) {
+                noSpace = YES;
+                [failed addObject:[NSString stringWithFormat:@"%@ (sem espaço)", name]];
+                doneBytes += fsize;
+                continue;
+            }
+            NSString *lower = name.lowercaseString;
+            NSString *destDir = ([lower isEqualToString:@"sims2ep9.exe"] || [lower isEqualToString:@"ijl15.dll"]) ? tsBin : base;
+            NSString *destPath = [destDir stringByAppendingPathComponent:name];
+            [fm removeItemAtPath:destPath error:nil];
+
+            [self updateProgress:(grandTotal > 0 ? (float)((double)doneBytes / (double)grandTotal) : (float)i / (float)MAX(1, urls.count))
+                          detail:name];
+
+            BOOL ok = s2_copy_file_with_progress(url.path, destPath, fsize, doneBytes, grandTotal, name, ^(float frac, NSString *detail) {
+                [self updateProgress:frac detail:detail];
+            });
+            if (ok) [copied addObject:name];
+            else [failed addObject:[NSString stringWithFormat:@"%@ (erro na cópia)", name]];
+            doneBytes += fsize;
+        }
+
+        for (NSUInteger i = 0; i < urls.count; i++) {
+            if (scopedFlags[i].boolValue) [urls[i] stopAccessingSecurityScopedResource];
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self hideProgress];
+            [self refreshStatus];
+            NSString *msg = [NSString stringWithFormat:L(@"Importados: %@%@", @"Imported: %@%@", @"Importados: %@%@"),
+                             copied.count ? [copied componentsJoinedByString:@", "] : L(@"nenhum", @"none", @"ninguno"),
+                             failed.count ? [NSString stringWithFormat:@"\nFalhas: %@", [failed componentsJoinedByString:@", "]] : @""];
+            if (noSpace) msg = [msg stringByAppendingFormat:L(@"\n\nEspaço livre atual: %@", @"\n\nCurrent free space: %@", @"\n\nEspacio libre actual: %@"), s2_fmt_bytes(s2_free_disk_bytes())];
+            [self showAlert:L(@"Importação concluída", @"Import finished", @"Importación terminada") message:msg];
+        });
+    });
 }
 
 - (void)onBackupTapped {
     NSString *userdata = [s2_sims_base_dir() stringByAppendingPathComponent:@"userdata"];
+    unsigned long long need = s2_dir_size(userdata);
+    if (s2_free_disk_bytes() < need + (64ULL * 1024 * 1024)) {
+        [self showAlert:L(@"Espaço insuficiente", @"Not enough space", @"Sin espacio")
+                message:[NSString stringWithFormat:L(@"Precisa de ~%@ livres (atual: %@).", @"Needs ~%@ free (current: %@).", @"Necesita ~%@ libres."), s2_fmt_bytes(need), s2_fmt_bytes(s2_free_disk_bytes())]];
+        return;
+    }
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"yyyy-MM-dd_HH-mm-ss";
+    NSString *fname = [NSString stringWithFormat:@"Sims2_Backup_%@.zip", [df stringFromDate:[NSDate date]]];
+    NSString *dest = [s2_backups_dir() stringByAppendingPathComponent:fname];
+
     NSURL *folderURL = [NSURL fileURLWithPath:userdata isDirectory:YES];
     NSFileCoordinator *coord = [[NSFileCoordinator alloc] init];
     __block NSError *coordErr = nil;
@@ -677,23 +1224,49 @@ static BOOL s2_pack_installed(NSString *code) {
                               options:NSFileCoordinatorReadingForUploading
                                 error:&coordErr
                            byAccessor:^(NSURL * _Nonnull newURL) {
-        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"Sims2_Backup.zip"];
         NSFileManager *fm = [NSFileManager defaultManager];
-        [fm removeItemAtPath:tmp error:nil];
-        if ([fm copyItemAtURL:newURL toURL:[NSURL fileURLWithPath:tmp] error:nil]) {
-            zipCopy = [NSURL fileURLWithPath:tmp];
+        [fm removeItemAtPath:dest error:nil];
+        if ([fm copyItemAtURL:newURL toURL:[NSURL fileURLWithPath:dest] error:nil]) {
+            zipCopy = [NSURL fileURLWithPath:dest];
         }
     }];
     if (coordErr || !zipCopy) {
-        [self showAlert:@"Backup" message:L(@"Não foi possível gerar o arquivo de backup dos saves.", @"Could not create the save backup.", @"No se pudo crear la copia de las partidas.")];
+        [self showAlert:@"Backup" message:L(@"Não foi possível gerar o arquivo de backup dos saves.", @"Could not create the save backup.", @"No se pudo crear la copia.")];
         return;
     }
-    UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[zipCopy] applicationActivities:nil];
+    [self reloadUI];
+    [self shareFileURL:zipCopy];
+}
+
+- (void)shareFileURL:(NSURL *)url {
+    UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
     if (avc.popoverPresentationController) {
         avc.popoverPresentationController.sourceView = self.view;
         avc.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
     }
     [self presentViewController:avc animated:YES completion:nil];
+}
+
+- (void)onShareBackupItem:(UIButton *)sender {
+    if (sender.accessibilityIdentifier) [self shareFileURL:[NSURL fileURLWithPath:sender.accessibilityIdentifier]];
+}
+
+- (void)onRestoreBackupItem:(UIButton *)sender {
+    if (sender.accessibilityIdentifier) [self restoreBackupFromPath:sender.accessibilityIdentifier scopedURL:nil];
+}
+
+- (void)onDeleteBackupItem:(UIButton *)sender {
+    NSString *path = sender.accessibilityIdentifier;
+    if (!path) return;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Excluir backup", @"Delete backup", @"Eliminar copia")
+        message:path.lastPathComponent preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Cancelar", @"Cancel", @"Cancelar") style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Excluir", @"Delete", @"Eliminar") style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull a) {
+        (void)a;
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+        [self reloadUI];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 @end

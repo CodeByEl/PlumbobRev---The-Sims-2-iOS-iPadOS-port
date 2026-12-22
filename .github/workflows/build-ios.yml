@@ -12,6 +12,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+
       - name: Baixar dependencias
         shell: python3 {0}
         run: |
@@ -20,35 +21,37 @@ jobs:
           for name, d in json.load(open("dependencies.json")).items():
               if not d.get("submodule"):
                   continue
-              folder = d["directory"]
-              print("==", name, d["revision"], flush=True)
-              shutil.rmtree(folder, ignore_errors=True)
-              run(["git", "clone", d["url"], folder])
-              run(["git", "-C", folder, "checkout", d["revision"]])
-              run(["git", "-C", folder, "submodule", "update", "--init", "--recursive"])
-              if "patch" in d:
-                  run(["git", "-C", folder, "apply", "--ignore-whitespace", os.path.abspath(d["patch"])])
-              for f, h in d.get("patched_files", {}).items():
-                  got = hashlib.sha256(open(os.path.join(folder, f), "rb").read()).hexdigest()
-                  print(f, "OK" if got.startswith(h) else "DIFERENTE " + got)
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Preparar
+
+      # <<< COLE AQUI OS SEUS STEPS ORIGINAIS DE COMPILAÇÃO / BUILD DO .APP E .IPA >>>
+
+      - name: Empacotar música e licenças no .app
+        shell: bash
         run: |
-          pip install -r requirements.txt
-          cp port.example.json port.json
-          mkdir -p original
-          gh release download jogo -R "$GITHUB_REPOSITORY" -D original -p Sims2EP9.exe -p ijl15.dll
-      - name: ANGLE
-        run: bash tools/fetch_angle_ios.sh
-      - name: Converter o jogo para C
-        run: python -X utf8 -B tools/lift_sims2.py --jobs 3
-      - name: Compilar
-        run: python -X utf8 -B tools/build_ios.py --jobs 2
-      - name: Empacotar
-        run: python -X utf8 -B tools/package_ios.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ipa
-          path: build/ios-arm64/*.ipa
+          set -euo pipefail
+          APP_DIR="$(find build -maxdepth 5 -name '*.app' -type d | head -n 1)"
+          test -n "$APP_DIR"
+
+          for src in "ios/launcher_bgm.mp3" "LICENSE" "THIRD_PARTY_NOTICES.md"; do
+            if [ -f "$src" ]; then
+              cp -f "$src" "$APP_DIR/$(basename "$src")"
+            fi
+          done
+
+          ls -la "$APP_DIR" | grep -E 'launcher_bgm\.mp3|LICENSE|THIRD_PARTY_NOTICES\.md' || true
+
+          IPA_PATH="$(find build -maxdepth 5 -name '*.ipa' -type f | head -n 1 || true)"
+          if [ -n "$IPA_PATH" ]; then
+            STAGE_DIR="$(mktemp -d)"
+            unzip -q "$IPA_PATH" -d "$STAGE_DIR"
+            IPA_APP="$(find "$STAGE_DIR/Payload" -maxdepth 1 -name '*.app' -type d | head -n 1)"
+            for src in "ios/launcher_bgm.mp3" "LICENSE" "THIRD_PARTY_NOTICES.md"; do
+              if [ -f "$src" ]; then
+                cp -f "$src" "$IPA_APP/$(basename "$src")"
+              fi
+            done
+            (cd "$STAGE_DIR" && zip -qr "$(pwd)/repacked.ipa" Payload)
+            mv -f "$STAGE_DIR/repacked.ipa" "$IPA_PATH"
+            rm -rf "$STAGE_DIR"
+          fi
+
+      # <<< MANTENHA AQUI O SEU STEP DE upload-artifact DO .IPA >>>

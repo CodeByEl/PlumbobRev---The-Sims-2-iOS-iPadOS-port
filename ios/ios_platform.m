@@ -91,6 +91,24 @@ static void start_perf_logger(NSString *baseSims) {
         int therm = (int)[NSProcessInfo processInfo].thermalState;
         fprintf(pf, "%llu,%.1f,%.1f,%.1f,%.1f,%d\n", (unsigned long long)sec, fps, ram_mb, g_perf_peak_mb, avail_mb, therm);
         fflush(pf);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            static UILabel *hud;
+            if (!hud) {
+                for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+                    if (![sc isKindOfClass:UIWindowScene.class]) continue;
+                    UIWindow *w = ((UIWindowScene *)sc).windows.firstObject;
+                    if (!w) continue;
+                    hud = [[UILabel alloc] initWithFrame:CGRectMake(70, 8, 250, 22)];
+                    hud.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightBold];
+                    hud.textColor = UIColor.greenColor;
+                    hud.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];
+                    [w addSubview:hud];
+                    break;
+                }
+            }
+            [hud.superview bringSubviewToFront:hud];
+            hud.text = [NSString stringWithFormat:@" %.0f FPS  %.0f MB  %d/3", fps, ram_mb, therm];
+        });
     });
     dispatch_resume(timer);
 }

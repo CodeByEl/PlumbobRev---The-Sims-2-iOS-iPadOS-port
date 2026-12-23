@@ -131,6 +131,24 @@ static void *game_thread_main(void *arg) {
     return NULL;
 }
 
+static void s2_apply_pack_settings(NSString *baseSims) {
+    static NSString *const packs[] = {
+        @"EP1", @"EP2", @"EP3", @"EP4", @"EP5", @"EP6", @"EP7", @"EP8",
+        @"SP1", @"SP2", @"SP4", @"SP5", @"SP6", @"SP7"
+    };
+    NSString *path = [baseSims stringByAppendingPathComponent:@"disabled_packs.txt"];
+    NSString *contents = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    NSMutableSet<NSString *> *disabled = [NSMutableSet set];
+    for (NSString *line in [contents componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *code = [[line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] uppercaseString];
+        if (code.length) [disabled addObject:code];
+    }
+    for (NSString *code in packs) {
+        NSString *key = [@"PORT_OPTION_PACK_" stringByAppendingString:code];
+        setenv(key.UTF8String, [disabled containsObject:code] ? "0" : "1", 1);
+    }
+}
+
 static void start_game_once(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -150,6 +168,7 @@ static void start_game_once(void) {
         [fm createDirectoryAtPath:extRuntime withIntermediateDirectories:YES attributes:nil error:nil];
         [fm createDirectoryAtPath:shaderCache withIntermediateDirectories:YES attributes:nil error:nil];
         setenv("S2_PROGRAM_CACHE", "0", 1);
+        s2_apply_pack_settings(baseSims);
 
         NSString *langFile = [dataPath stringByAppendingPathComponent:@"language.txt"];
         NSString *savedLang = [NSString stringWithContentsOfFile:langFile encoding:NSUTF8StringEncoding error:nil];

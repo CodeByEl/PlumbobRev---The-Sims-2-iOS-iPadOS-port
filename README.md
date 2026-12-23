@@ -66,7 +66,7 @@ The in-game HUD also provides controls for wall visibility, object rotation, pau
    - `ijl15.dll`
 4. Follow the import status and progress in the launcher, then choose **Play**.
 
-The launcher places the files in the locations expected by the port. Use the **Expansions** section to import a ZIP containing supported `EPx`/`SPx` folders. The launcher also provides save backup and restore tools, language preferences, and an optional performance-log switch.
+The launcher places the files in the locations expected by the port. Use the **Expansions** section to import a ZIP containing complete supported `EPx`/`SPx` folders, including a valid `TSData/Res/Objects.package`; incomplete archives are rejected instead of being shown as installed. The launcher also provides save backup and restore tools, language preferences, and an optional performance-log switch.
 
 To access app documents through Files, launch the app once and open **Files → On My iPad → The Sims 2**. Startup and runtime diagnostics are written to `Sims2/boot.log`; performance data is written to `Sims2/perf.log` when logging is enabled.
 

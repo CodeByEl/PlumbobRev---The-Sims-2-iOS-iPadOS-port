@@ -239,6 +239,32 @@ static NSInteger s2_unzip_to_dir(NSString *zip, NSString *dest, BOOL onlyPacks, 
     return done;
 }
 
+static NSString *s2_case_insensitive_child(NSString *directory, NSString *name) {
+    NSArray<NSString *> *children = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:nil];
+    for (NSString *child in children) {
+        if ([child caseInsensitiveCompare:name] == NSOrderedSame)
+            return [directory stringByAppendingPathComponent:child];
+    }
+    return nil;
+}
+
+static BOOL s2_pack_has_core_resources(NSString *root, NSString *code) {
+    NSString *pack = [root stringByAppendingPathComponent:code];
+    NSString *tsdata = s2_case_insensitive_child(pack, @"TSData");
+    NSString *res = tsdata ? s2_case_insensitive_child(tsdata, @"Res") : nil;
+    NSString *objects = res ? s2_case_insensitive_child(res, @"Objects.package") : nil;
+    BOOL isDirectory = NO;
+    if (!objects || ![[NSFileManager defaultManager] fileExistsAtPath:objects isDirectory:&isDirectory] || isDirectory)
+        return NO;
+    FILE *file = fopen(objects.fileSystemRepresentation, "rb");
+    if (!file) return NO;
+    char signature[4];
+    BOOL valid = fread(signature, 1, sizeof signature, file) == sizeof signature &&
+                 memcmp(signature, "DBPF", sizeof signature) == 0;
+    fclose(file);
+    return valid;
+}
+
 // devolve caminho solto da expansão apenas se for EP1..SP8 válido
 static NSString *s2_pack_loose_dir(NSString *code) {
     if (!code || !s2_is_pack(code)) return nil;
@@ -328,17 +354,18 @@ static BOOL s2_required_files_ready(NSDictionary<NSString *, NSNumber *> **outSt
 
 static BOOL s2_pack_installed(NSString *code) {
     NSString *base = s2_sims_base_dir();
-    NSString *want = [[code stringByAppendingString:@"/tsdata/"] lowercaseString];
-    for (NSString *dir in @[base, [base stringByAppendingPathComponent:@"game"]]) {
-        NSString *loose = [dir stringByAppendingPathComponent:[code stringByAppendingString:@"/TSData"]];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:loose]) return YES;
+    NSString *game = [base stringByAppendingPathComponent:@"game"];
+    if (s2_pack_has_core_resources(game, code)) return YES;
+    for (NSString *dir in @[base, game]) {
         NSData *z = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"game.zmi"]
                                            options:NSDataReadingMappedIfSafe error:nil];
         const uint8_t *p = z.bytes;
         for (NSUInteger i = 48; i + 34 <= z.length; ) {
             NSUInteger n = p[i + 32] | (p[i + 33] << 8);
             if (i + 34 + n > z.length) break;
-            if (n >= want.length && !strncasecmp((const char *)p + i + 34, want.UTF8String, want.length)) return YES;
+            NSString *path = [[NSString alloc] initWithBytes:p + i + 34 length:n encoding:NSUTF8StringEncoding];
+            NSString *want = [NSString stringWithFormat:@"%@/TSData/Res/Objects.package", code];
+            if (path && [path caseInsensitiveCompare:want] == NSOrderedSame) return YES;
             i += 34 + n;
         }
     }
@@ -1034,6 +1061,8 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         BOOL has = s2_pack_installed(code);
         BOOL loose = (s2_pack_loose_dir(code) != nil);
         if (!has) lbl.text = [lbl.text stringByAppendingString:L(@" (não instalado)", @" (not installed)", @" (no instalado)")];
+        else if ([code isEqualToString:@"SP8"])
+            lbl.text = [lbl.text stringByAppendingString:L(@" (sempre ativo)", @" (always enabled)", @" (siempre activo)")];
         [row addArrangedSubview:lbl];
 
         if (loose) {
@@ -1048,8 +1077,9 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         UISwitch *sw = [[UISwitch alloc] init];
         sw.tag = (NSInteger)i;
         sw.accessibilityIdentifier = code;
-        sw.enabled = has;
-        sw.on = has && ![self.disabledPacks containsObject:code];
+        BOOL toggleSupported = ![code isEqualToString:@"SP8"];
+        sw.enabled = has && toggleSupported;
+        sw.on = has && (!toggleSupported || ![self.disabledPacks containsObject:code]);
         [sw setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [sw setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [sw addTarget:self action:@selector(onPackToggled:) forControlEvents:UIControlEventValueChanged];
@@ -1353,26 +1383,109 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 - (void)installPacks:(NSArray<NSURL *> *)urls {
     [self showProgress:L(@"Extraindo expansão…", @"Extracting expansion…", @"Extrayendo expansión…")
                 detail:L(@"Preparando…", @"Preparing…", @"Preparando…")];
+    NSMutableArray<NSNumber *> *scopedFlags = [NSMutableArray arrayWithCapacity:urls.count];
+    for (NSURL *url in urls) [scopedFlags addObject:@([url startAccessingSecurityScopedResource])];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSInteger total = 0; BOOL bad = NO; BOOL noSpace = NO;
-        for (NSURL *url in urls) {
-            BOOL scoped = [url startAccessingSecurityScopedResource];
-            NSInteger n = s2_unzip_to_dir(url.path, [s2_sims_base_dir() stringByAppendingPathComponent:@"game"], YES, ^(float frac, NSString *label) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *workRoot = [s2_sims_base_dir() stringByAppendingPathComponent:[NSString stringWithFormat:@".pack-import-%@", NSUUID.UUID.UUIDString]];
+        NSString *backupRoot = [workRoot stringByAppendingPathComponent:@"previous"];
+        [fm createDirectoryAtPath:workRoot withIntermediateDirectories:YES attributes:nil error:nil];
+        NSMutableDictionary<NSString *, NSString *> *stagedPacks = [NSMutableDictionary dictionary];
+        NSInteger total = 0;
+        BOOL bad = NO, noSpace = NO, incomplete = NO, duplicate = NO;
+        for (NSUInteger i = 0; i < urls.count; i++) {
+            NSString *stage = [workRoot stringByAppendingPathComponent:[NSString stringWithFormat:@"archive-%lu", (unsigned long)i]];
+            [fm createDirectoryAtPath:stage withIntermediateDirectories:YES attributes:nil error:nil];
+            NSInteger n = s2_unzip_to_dir(urls[i].path, stage, YES, ^(float frac, NSString *label) {
                 [self updateProgress:frac detail:label];
             });
-            if (scoped) [url stopAccessingSecurityScopedResource];
-            if (n == -2) noSpace = YES;
-            else if (n < 0) bad = YES;
-            else total += n;
+            if (n == -2) { noSpace = YES; break; }
+            if (n < 0) { bad = YES; break; }
+            total += n;
+
+            NSArray<NSString *> *children = [fm contentsOfDirectoryAtPath:stage error:nil];
+            NSUInteger foundInArchive = 0;
+            for (NSString *child in children) {
+                NSString *code = child.uppercaseString;
+                if (!s2_is_pack(code)) continue;
+                foundInArchive++;
+                if (!s2_pack_has_core_resources(stage, code)) {
+                    incomplete = YES;
+                    break;
+                }
+                if (stagedPacks[code]) {
+                    duplicate = YES;
+                    break;
+                }
+                stagedPacks[code] = [stage stringByAppendingPathComponent:child];
+            }
+            if (incomplete || duplicate || foundInArchive == 0) {
+                if (foundInArchive == 0) bad = YES;
+                break;
+            }
         }
+        for (NSUInteger i = 0; i < urls.count; i++)
+            if (scopedFlags[i].boolValue) [urls[i] stopAccessingSecurityScopedResource];
+
+        NSMutableArray<NSDictionary *> *installed = [NSMutableArray array];
+        BOOL installFailed = NO;
+        if (!bad && !noSpace && !incomplete && !duplicate && stagedPacks.count > 0) {
+            [fm createDirectoryAtPath:backupRoot withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *gameRoot = [[s2_sims_base_dir() stringByAppendingPathComponent:@"game"] copy];
+            NSArray<NSString *> *codes = [stagedPacks.allKeys sortedArrayUsingSelector:@selector(compare:)];
+            for (NSString *code in codes) {
+                NSString *target = [gameRoot stringByAppendingPathComponent:code];
+                NSString *backup = [backupRoot stringByAppendingPathComponent:code];
+                BOOL hadPrevious = [fm fileExistsAtPath:target];
+                NSError *moveError = nil;
+                if (hadPrevious && ![fm moveItemAtPath:target toPath:backup error:&moveError]) {
+                    installFailed = YES;
+                    break;
+                }
+                NSMutableDictionary *record = [@{
+                    @"target": target,
+                    @"backup": backup,
+                    @"hadPrevious": @(hadPrevious),
+                    @"installed": @NO,
+                } mutableCopy];
+                [installed addObject:record];
+                moveError = nil;
+                if (![fm moveItemAtPath:stagedPacks[code] toPath:target error:&moveError]) {
+                    installFailed = YES;
+                    break;
+                }
+                record[@"installed"] = @YES;
+            }
+        }
+        BOOL recoveryNeeded = NO;
+        if (installFailed) {
+            for (NSDictionary *record in installed.reverseObjectEnumerator) {
+                NSString *target = record[@"target"];
+                NSString *backup = record[@"backup"];
+                NSError *rollbackError = nil;
+                if ([record[@"installed"] boolValue] && ![fm removeItemAtPath:target error:&rollbackError])
+                    recoveryNeeded = YES;
+                if ([record[@"hadPrevious"] boolValue] && [fm fileExistsAtPath:backup] &&
+                    ![fm moveItemAtPath:backup toPath:target error:&rollbackError])
+                    recoveryNeeded = YES;
+            }
+        } else if (!bad && !noSpace && !incomplete && !duplicate) {
+            for (NSDictionary *record in installed)
+                if ([record[@"hadPrevious"] boolValue]) [fm removeItemAtPath:record[@"backup"] error:nil];
+        }
+        if (!recoveryNeeded) [fm removeItemAtPath:workRoot error:nil];
+
         dispatch_async(dispatch_get_main_queue(), ^{
             [self hideProgress];
             [self reloadUI];
             NSString *msg;
             if (noSpace) msg = [NSString stringWithFormat:L(@"Espaço insuficiente! Livre: %@", @"Not enough storage! Free: %@", @"¡Espacio insuficiente! Libre: %@"), s2_fmt_bytes(s2_free_disk_bytes())];
-            else if (bad) msg = L(@"Falhou: zip inválido ou Zip64 não suportado.", @"Failed: invalid zip or unsupported Zip64.", @"Error: zip inválido o Zip64.");
-            else if (total == 0) msg = L(@"Nenhuma pasta EPx/SPx compatível foi encontrada nesse .zip.", @"No compatible EPx/SPx folder was found in that .zip.", @"No se encontró ninguna carpeta EPx/SPx compatible.");
-            else msg = [NSString stringWithFormat:L(@"%ld arquivos extraídos.", @"%ld files extracted.", @"%ld archivos extraídos."), (long)total];
+            else if (incomplete) msg = L(@"Expansão incompleta: o ZIP precisa incluir um TSData/Res/Objects.package válido. Nenhum arquivo foi instalado.", @"Incomplete expansion: the ZIP must include a valid TSData/Res/Objects.package. Nothing was installed.", @"Expansión incompleta: el ZIP debe incluir un TSData/Res/Objects.package válido. No se instaló nada.");
+            else if (duplicate) msg = L(@"O mesmo pack aparece em mais de um ZIP selecionado. Importe um arquivo por pack.", @"The same pack appears in multiple selected ZIPs. Import one archive per pack.", @"El mismo pack aparece en varios ZIP. Importa un archivo por pack.");
+            else if (bad) msg = L(@"Falhou: ZIP inválido, sem pasta EPx/SPx compatível ou Zip64 não suportado.", @"Failed: invalid ZIP, no compatible EPx/SPx folder, or unsupported Zip64.", @"Error: ZIP inválido, sin carpeta EPx/SPx compatible o Zip64 no compatible.");
+            else if (installFailed && recoveryNeeded) msg = [NSString stringWithFormat:L(@"Falha ao instalar e restaurar automaticamente. Os arquivos de recuperação foram mantidos em %@.", @"Installation and automatic rollback failed. Recovery files were kept at %@.", @"Falló la instalación y la restauración automática. Los archivos de recuperación se conservaron en %@."), workRoot];
+            else if (installFailed) msg = L(@"Não foi possível instalar o pack. A instalação anterior foi restaurada.", @"Could not install the pack. The previous installation was restored.", @"No se pudo instalar el pack. Se restauró la instalación anterior.");
+            else msg = [NSString stringWithFormat:L(@"%ld arquivos extraídos; conteúdo validado e instalado.", @"%ld files extracted; content validated and installed.", @"%ld archivos extraídos; contenido validado e instalado."), (long)total];
             [self showAlert:L(@"Expansão", @"Expansion", @"Expansión") message:msg];
         });
     });

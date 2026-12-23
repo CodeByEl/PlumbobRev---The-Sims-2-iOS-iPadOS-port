@@ -1,10 +1,10 @@
-# PlumbobRev — The Sims 2: Legacy Collection for iOS / iPadOS
+# PlumbobRev â€” The Sims 2: Legacy Collection for iOS / iPadOS
 
 **PlumbobRev** is an independently maintained, enhanced iOS/iPadOS port of **The Sims 2: Legacy Collection**. It builds on the iOS port by [Wahadinho](https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS), which in turn builds on the static recompilation work in [phys-winner/pc_decomp_ts2](https://github.com/phys-winner/pc_decomp_ts2).
 
 PlumbobRev adds a native game launcher, on-device file and save management, named save profiles, refined iPad controls, and performance diagnostics. See [CHANGELOG.md](CHANGELOG.md) for the enhancements made in this project compared with its shared starting point.
 
-[**View the PlumbobRev repository**](https://github.com/CodeByEl/codebyel) · [**Support development on Ko-fi**](https://ko-fi.com/codebyel)
+[**View the PlumbobRev repository**](https://github.com/CodeByEl/codebyel) Â· [**Support development on Ko-fi**](https://ko-fi.com/codebyel)
 
 > **Legal notice:** This repository does not include copyrighted game assets, textures, executables, or EA binaries. You must supply files from your own legal copy of **The Sims 2: Legacy Collection**, Steam build `18015495` (April 10, 2025).
 
@@ -18,10 +18,11 @@ PlumbobRev adds a native game launcher, on-device file and save management, name
 
 - **Native launcher:** Guided setup, game-file import and checks, progress and status messages, and a play button.
 - **Game file management:** Imports the required game archives and executable files into the expected locations.
-- **Expansion management:** Imports and removes supported expansion and stuff packs, with extraction progress and free-space checks.
+- **Expansion management:** Imports and removes supported expansion and stuff packs, with extraction progress, free-space checks, and rollback of the previous installation if the copy fails. A pack archive is accepted in more than one layout (see below) and is never rejected because of where its core package sits.
 - **Save management:** Creates, shares, restores, and removes backups of user data.
 - **Save profiles:** Create named profiles with either empty saves or a copy of the active profile, then switch between them without overwriting existing saves. Existing saves stay in the default profile; backups and restores use the selected profile.
 - **Touch and pointer refinements:** Improves game-view input handling for touch, physical keyboards, trackpads, and mouse pointers.
+- **Controls reference:** The launcher's settings list the game's own shortcuts, grouped by device (touch, mouse and trackpad) and by context (camera, cameraman mode, live mode, buy and build, text and console), so the keyboard stops being guesswork.
 - **Placement controls:** On-screen controls for adjusting placement height, rotating, confirming, and cancelling.
 - **Performance diagnostics:** An optional live FPS counter in the game's upper-left corner, plus optional FPS, memory, and thermal reporting in `perf.log`.
 - **Render resolution:** Choose native resolution or 75%, 50%, and 25% render scale in launcher settings. The selection applies the next time the game starts.
@@ -59,24 +60,54 @@ The port supports touch controls for gameplay and camera navigation. The camera 
 
 The in-game HUD also provides controls for wall visibility, object rotation, pause, and game speed. Exact gestures and available controls may vary with device and game context.
 
+A physical keyboard is forwarded to the game unchanged, so the game's own shortcuts apply. The launcher lists them under **Settings â†’ Controls**; the camera keys are:
+
+| Keys | Action |
+| :--- | :--- |
+| `,` and `.` | Rotate the camera |
+| `+` and `-` | Zoom in and out (the mouse wheel and trackpad scroll do the same) |
+| `Ctrl` + right click, or the middle mouse button | Rotate and tilt the camera |
+| `Enter` | Focus the selected Sim |
+| `Tab` | Cameraman mode: `WASD` moves, `Q`/`E` lower and raise, `Tab` or `Esc` leaves |
+| `Space` | Switch to the next Sim in live mode |
+| `F5` | Game options |
+| `Ctrl+Shift+C` | Cheat console |
+
+Pause and speed stay on the in-game time buttons.
+
 ## Using the launcher
 
 1. Install an IPA built from this repository using a supported sideloading tool.
-2. Open the app and choose **Import files**.
-3. Select the required files from your legally obtained game installation:
-   - `game.zip`
-   - `game.zmi`
-   - `Sims2EP9.exe`
-   - `ijl15.dll`
-4. Follow the import status and progress in the launcher, then choose **Play**.
+2. Open the app and choose **Import game files (ZIP)**.
+3. Select one ZIP holding your legally obtained game installation, with the Legacy Collection layout:
+   - `Base/`, `EP1/` â€¦ `EP9/`, `SP1/` â€¦ `SP8/` folders (a wrapper folder around them is fine);
+   - optionally `EP9/TSBin/Sims2EP9.exe` and `EP9/TSBin/ijl15.dll`.
+4. Review the summary the launcher shows (packs found, size to unpack, binaries detected) and confirm.
+5. Follow the progress, then choose **Play**.
 
-The launcher places the files in the locations expected by the port. Use the **Expansions** section to import a ZIP containing complete supported `EPx`/`SPx` folders, including a valid `TSData/Res/Objects.package`; incomplete archives are rejected instead of being shown as installed. In **Saves**, create an empty profile or copy the active profile, then select the profile to use on the next game launch. Existing saves are kept in the default profile. Backups and restores apply to the selected profile. The launcher also provides language preferences and an optional performance-log switch.
+The launcher inspects the ZIP, checks the layout (base game and EP9 are required), writes `game.zip` and its `game.zmi` index in the locations the port expects, and installs `Sims2EP9.exe` and `ijl15.dll` into `Sims2/runtime` when the ZIP carries them. Files that are already stored keep their offsets, so an uncompressed archive is indexed without being copied; compressed entries are unpacked into the same file, which needs free space equal to their uncompressed size. Select `game.zip`, `game.zmi`, `Sims2EP9.exe` and `ijl15.dll` together instead when you already have the prepared files. **Verify game.zip integrity** re-checks the installed pair at any time.
 
-To access app documents through Files, launch the app once and open **Files → On My iPad → The Sims 2**. Startup and runtime diagnostics are written to `Sims2/boot.log`; performance data is written to `Sims2/perf.log` when logging is enabled.
+### Importing expansions
+
+Use the **Expansions** section to import a supported `EPx`/`SPx` folder packed as a `.zip`. Three layouts are accepted:
+
+| Archive | Contents |
+| :--- | :--- |
+| `EP7.zip` | `EP7/TSData/...` (the recommended one) |
+| `EP7.zip` | `EP7/EP7/TSData/...` â€” a duplicated wrapper folder is flattened |
+| `EP7.zip` | `TSData/...` at the root â€” the archive name supplies the pack code |
+
+The pack is installed into `Sims2/game/EPx`. Every `.package` file with a `DBPF` signature under `TSData` confirms the content; when none is found the archive is still installed and the alert warns about what it contained, instead of rejecting the import. Import one archive per pack: the same pack appearing in two selected archives is refused, and a failed copy restores the previous installation.
+
+### Saves
+
+In **Saves**, create an empty profile or copy the active profile, then select the profile to use on the next game launch. Existing saves are kept in the default profile. Backups and restores apply to the selected profile. The launcher also provides language preferences and an optional performance-log switch.
+
+To access app documents through Files, launch the app once and open **Files â†’ On My iPad â†’ The Sims 2**. Startup and runtime diagnostics are written to `Sims2/boot.log`; performance data is written to `Sims2/perf.log` when logging is enabled.
 
 ## Performance
 
-Reported testing on an iPad with an A16 chip observed 57–60 FPS during Live, Buy, and Build gameplay at native Retina resolution (`2360 × 1640`), with peak memory use between 1.1 and 1.48 GB across the tested neighborhoods and lots. Results depend on the device, iPadOS version, game content, and scene; these figures are not a performance guarantee.
+Reported testing on an iPad with an A16 chip observed 57â€“60 FPS during Live, Buy, and Build gameplay at native Retina resolution (`2360 Ã— 1640`), with peak memory use between 1.1 and 1.48 GB across the tested neighborhoods and lots. Results depend on the device, iPadOS version, game content, and scene; these figures are not a performance guarantee.
 
 ## Build from source
 

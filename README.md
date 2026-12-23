@@ -1,88 +1,107 @@
-# The Sims 2: Legacy Collection — iOS / iPadOS Port
+# PlumbobRev — The Sims 2: Legacy Collection for iOS / iPadOS
 
-![Platform](https://img.shields.io/badge/Platform-iOS%20%2F%20iPadOS%20(ARM64)-blue?style=flat-square)
-![Graphics](https://img.shields.io/badge/Graphics-ANGLE%20(GLES%203.0%20%E2%86%92%20Metal)-orange?style=flat-square)
-![Audio](https://img.shields.io/badge/Audio-CoreAudio%2048kHz-green?style=flat-square)
-![Performance](https://img.shields.io/badge/Performance-60%20FPS%20Retina-brightgreen?style=flat-square)
+**PlumbobRev** is an independently maintained, enhanced iOS/iPadOS port of **The Sims 2: Legacy Collection**. It builds on the iOS port by [Wahadinho](https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS), which in turn builds on the static recompilation work in [phys-winner/pc_decomp_ts2](https://github.com/phys-winner/pc_decomp_ts2).
 
-An unofficial native **iOS / iPadOS (ARM64)** port of **The Sims 2: Legacy Collection**, powered by static x86-to-C recompilation, **ANGLE (OpenGL ES 3.0 -> Apple Metal)**, **CoreAudio**, and a custom multi-touch camera & UI control layer.
+PlumbobRev adds a native game launcher, on-device file and save management, refined iPad controls, and performance diagnostics. See [CHANGELOG.md](CHANGELOG.md) for the enhancements made in this project compared with its shared starting point.
 
-> **Legal Notice:** This repository contains **no copyrighted game assets, textures, or EA binaries**. You must provide your own legal copy of *The Sims 2: Legacy Collection* (Steam build `18015495`, April 10, 2025).
+> **Legal notice:** This repository does not include copyrighted game assets, textures, executables, or EA binaries. You must supply files from your own legal copy of **The Sims 2: Legacy Collection**, Steam build `18015495` (April 10, 2025).
 
 ## Screenshots
 
-| Screenshot 1 | Screenshot 2 | Screenshot 3 |
+| In-game | In-game | In-game |
 | :---: | :---: | :---: |
 | <img src="screens/IMG_0519.PNG" width="100%" /> | <img src="screens/IMG_0520.PNG" width="100%" /> | <img src="screens/IMG_0522.PNG" width="100%" /> |
 
----
+## What this project adds
 
-## Measured Performance (iPad A16)
+- **Native launcher:** Guided setup, game-file import and checks, progress and status messages, and a play button.
+- **Game file management:** Imports the required game archives and executable files into the expected locations.
+- **Expansion management:** Imports and removes supported expansion and stuff packs, with extraction progress and free-space checks.
+- **Save management:** Creates, shares, restores, and removes backups of user data.
+- **Touch and pointer refinements:** Improves game-view input handling for touch, physical keyboards, trackpads, and mouse pointers.
+- **Placement controls:** On-screen controls for adjusting placement height, rotating, confirming, and cancelling.
+- **Performance diagnostics:** Optional FPS, memory, and thermal reporting in a HUD and `perf.log`.
+- **Localized preferences:** Launcher interface and language selection for Portuguese, English, and Spanish.
+- **App packaging:** The IPA package includes launcher music and license notices.
 
-Tested across multiple neighborhoods and live lots in full native Retina resolution (`2360x1640`) with ASTC 4x4 textures:
+## How the iOS port works
 
-| Metric | Measured Result |
+The iOS port adapts the game's statically recompiled x86 code and Android-oriented runtime to ARM64 iOS/iPadOS:
+
+- **Darwin and Mach-O compatibility:** Uses an iOS-safe guest address-space base, Mach-O shim registration, and compatibility bridges for Linux/POSIX calls that differ on Darwin.
+- **Graphics:** Runs the game's OpenGL ES renderer through ANGLE's Metal backend. A runtime shader rewriter adapts GLSL ES 3.10 shaders to GLSL ES 3.00, and post-link bindings connect the game's uniform buffers and textures.
+- **Audio:** Uses a native 48 kHz CoreAudio `AudioQueue` backend for stereo PCM output.
+- **Game data and textures:** Mounts `game.zip` with its `game.zmi` index without extracting the full archive, and supports ASTC 4x4 texture data.
+- **iPad interaction:** UIKit translates touch, keyboard, trackpad, and mouse input into game controls. The launcher also uses the Files app document interface to import user-provided game files.
+
+These are the technical foundations of the iOS port; Wahadinho and the upstream projects are credited below. PlumbobRev's changes on top of the shared starting point are summarized in the changelog.
+
+## Camera and gameplay controls
+
+The port supports touch controls for gameplay and camera navigation. The camera gestures are part of the original iOS port; this project continues to refine input handling and adds or improves pointer and keyboard interactions.
+
+| Gesture or control | Action |
 | :--- | :--- |
-| **Frame Rate** | Locked **57–60 FPS** during Live / Buy / Build gameplay |
-| **Memory Usage (RAM)** | **1.1 – 1.48 GB** peak across 3 neighborhoods & multiple lots (cleanly released on lot switches) |
-| **iPadOS Jetsam Headroom** | **~2.6 GB** free available memory remaining at peak |
-| **Thermals** | **Nominal (`0`)** throughout extended sessions — no throttling |
-| **IPA Size** | **~55 MB** clean Lite IPA (zero EA binaries bundled) |
+| **One-finger tap** | Left click, with hover before clicking so menus and buttons register |
+| **Hold and drag** | Left-click drag for tools, walls, floors, terrain, and sliders |
+| **Two-finger drag** | Pan the camera across the lot or neighborhood |
+| **Two-finger pinch** | Zoom the camera |
+| **Two-finger quick tap** | Right click |
+| **Three-finger gesture** | Orbit or tilt the camera |
+| **Camera HUD button** | Toggle one-finger camera orbit and tilt |
+| **Placement HUD** | Adjust height, rotate, confirm, or cancel object placement |
+| **Keyboard button** | Open the iPad keyboard for text entry |
+| **Trackpad or mouse** | Move the pointer and interact using pointer input |
 
----
+The in-game HUD also provides controls for wall visibility, object rotation, pause, and game speed. Exact gestures and available controls may vary with device and game context.
 
-## Key Highlights & What Was Fixed for iPadOS
+## Using the launcher
 
-- **Full Darwin / Mach-O Adaptation:** Relocated the 32-bit guest memory window to `0x7000000000` (avoiding iOS `PAGEZERO`), migrated ELF `void_shims` to Mach-O `__DATA,__void_shims`, and bridged Linux-only syscalls (`pthread`, `memfd_create`, `mallinfo`, `getrandom`) to Darwin.
-- **ANGLE Metal & GLSL 3.10 -> 3.00 Rewriter:** Built a runtime shader rewriter and post-link UBO/sampler slot binder so the game's GLES 3.1 shaders run cleanly on Apple Metal without purple/missing UI artifacts.
-- **Native 48 kHz CoreAudio:** Lock-free `AudioQueue` PCM16 output synchronized directly with EA's SND mixer without blocking the main game thread.
-- **Conflict-Free Multi-Touch Camera:** Replaced competing `UIGestureRecognizer` handlers (which caused iPadOS to cancel touches mid-pan) with a unified `Sims2MetalView` touch state machine using the engine's native `s2_touch_camera` 1:1 ground panning and axis-locked 3D orbit/tilt.
-- **Pie-Menu Safe Clicking:** Added an 18 ms `WM_MOUSEMOVE` hover frame before `WM_LBUTTONDOWN` -> `WM_LBUTTONUP` so in-game buttons and pie menus open reliably without immediately dismissing.
-- **Zero-Extraction Archive + ASTC 4x4:** Streams directly from an uncompressed `game.zip` + `game.zmi` index (`zip -0`) with hardware-accelerated ASTC 4x4 textures.
-- **iPadOS Integration:** Configured with `GCSupportsGameMode`, `public.app-category.games`, `UIFileSharingEnabled` (Files app access), and custom app icons.
+1. Install an IPA built from this repository using a supported sideloading tool.
+2. Open the app and choose **Import files**.
+3. Select the required files from your legally obtained game installation:
+   - `game.zip`
+   - `game.zmi`
+   - `Sims2EP9.exe`
+   - `ijl15.dll`
+4. Follow the import status and progress in the launcher, then choose **Play**.
 
----
+The launcher places the files in the locations expected by the port. Use the **Expansions** section to import a ZIP containing supported `EPx`/`SPx` folders. The launcher also provides save backup and restore tools, language preferences, and an optional performance-log switch.
 
-## Touch Controls
+To access app documents through Files, launch the app once and open **Files → On My iPad → The Sims 2**. Startup and runtime diagnostics are written to `Sims2/boot.log`; performance data is written to `Sims2/perf.log` when logging is enabled.
 
-| Gesture / HUD Button | Action |
-| :--- | :--- |
-| **1 Finger Tap** | Left click (hover + click so pie menus & UI buttons register cleanly) |
-| **1 Finger Hold (>160 ms) + Drag** | Left-click drag (walls, floors, terrain tools, sliders) |
-| **2 Fingers Drag** | Smooth native 1:1 camera pan across the lot / neighborhood |
-| **2 Fingers Pinch** | Zoom camera in / out |
-| **2 Fingers Quick Tap** | Right click (rotate object, cancel menu, follow Sim) |
-| **3 Fingers (2 anchor + 1 move)** | Axis-locked 360° camera rotation (horizontal) & pitch/tilt (vertical) |
-| **HUD `🎥`** | Toggle 1-finger camera orbit & tilt mode |
-| **HUD `🧱` / `↻`** | Cycle walls (`Home`) / Rotate object 45° (`.`) |
-| **HUD `⏸` / `1x` / `2x` / `3x`** | Pause & game speed |
-| **HUD `⌨️` / `👁`** | Open iPadOS keyboard (names, cheats) / Hide or show toolbar |
+## Performance
 
----
+Reported testing on an iPad with an A16 chip observed 57–60 FPS during Live, Buy, and Build gameplay at native Retina resolution (`2360 × 1640`), with peak memory use between 1.1 and 1.48 GB across the tested neighborhoods and lots. Results depend on the device, iPadOS version, game content, and scene; these figures are not a performance guarantee.
 
-## Installation (iPad / iPhone)
+## Build from source
 
-1. Sideload `The_Sims_2_iOS_Lite_v1.0.0.ipa` via **Xcode**, **Sideloadly**, **AltStore**, **SideStore**, **Feather**, or **TrollStore**.
-2. Launch **The Sims 2** once so iPadOS creates its `Files` app directory.
-3. Open **Files -> On My iPad -> The Sims 2 -> Sims2/** and copy:
-   - `game.zip` and `game.zmi` into `Sims2/`
-   - `Sims2EP9.exe` and `ijl15.dll` into `Sims2/game/EP9/TSBin/`
-4. Launch **The Sims 2** and enjoy!
+Builds require macOS and Xcode with the iOS SDK. The source build also requires Python 3.11+, Git, the GitHub CLI, and your own compatible game files. Follow [BUILD.md](BUILD.md) for dependency setup, ANGLE retrieval, lifting, compilation, and IPA packaging. The generated IPA does not bundle EA game files.
 
-> **Troubleshooting:** Startup and runtime diagnostics are written to `Sims2/boot.log`. To enable 5-second FPS/RAM/thermal CSV logging (`Sims2/perf.log`), create an empty file named `perf_enable` inside `Sims2/`.
+## Credits
 
-For full build instructions from source (lifting, compiling, ANGLE setup, and `game.zip` / ASTC creation), see **[BUILD.md](BUILD.md)**. For a deeper technical breakdown of every iOS fix, see **[IOS_FIXES.md](IOS_FIXES.md)**.
+### iOS / iPadOS port
 
----
+[Wahadinho](https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS) created the iOS/iPadOS port that PlumbobRev builds upon.
 
-## Credits & Acknowledgements
+### Improvements and optimizations
 
-- **[phys-winner/pc_decomp_ts2](https://github.com/phys-winner/pc_decomp_ts2)** — Original static recompilation project, Win32/D3D9 runtime, GLES renderer, ASTC texture converter, and Android port that made this iOS/iPadOS port possible.
-- **[jm2/angle-ios](https://github.com/jm2/angle-ios)** — Prebuilt ANGLE (Metal backend) XCFrameworks (`libEGL` + `libGLESv2`) for iOS.
-- **AI-Assisted Development Note:** This iOS/iPadOS port was developed using AI-assisted workflows and terminal tooling for Darwin/Mach-O adaptation, ANGLE GLES 3.0 shader rewriting, CoreAudio integration, and UIKit multi-touch controls.
+[CodeByEl](https://github.com/CodeByEl) developed the PlumbobRev improvements and optimizations. See [CHANGELOG.md](CHANGELOG.md) for details.
 
-## Support
+### Original project
 
-If you enjoy this port and want to support future iOS/iPadOS recompilation projects:
-- **Ko-fi:** [https://www.ko-fi.com/wahadinho](https://www.ko-fi.com/wahadinho)
-- **Website:** [vrkutak.com](https://www.vrkutak.com)
+[phys-winner/pc_decomp_ts2](https://github.com/phys-winner/pc_decomp_ts2) provides the static recompilation project, Win32/D3D9 runtime, GLES renderer, ASTC converter, and Android port that made the iOS port possible.
+
+### ANGLE for iOS
+
+[jm2/angle-ios](https://github.com/jm2/angle-ios) provides the prebuilt ANGLE XCFrameworks with the Metal backend.
+
+### AI-assisted development
+
+AI-assisted development was used in work on the iOS port, including Darwin/Mach-O adaptation, GLES 3.0 shader support, CoreAudio, and UIKit multitouch controls.
+
+### Support the iOS port author
+
+Support Wahadinho's work at [ko-fi.com/wahadinho](https://ko-fi.com/wahadinho).
+
+PlumbobRev is an unofficial community project and is not affiliated with or endorsed by Electronic Arts. You must own the original game and provide your own game files. For implementation details, see [IOS_FIXES.md](IOS_FIXES.md); for the project history, see [CHANGELOG.md](CHANGELOG.md).

@@ -1,4 +1,4 @@
-# PlumbobRev â€” The Sims 2: Legacy Collection for iOS / iPadOS
+# PlumbobRev ” The Sims 2: Legacy Collection for iOS / iPadOS
 
 **PlumbobRev** is an independently maintained, enhanced iOS/iPadOS port of **The Sims 2: Legacy Collection**. It builds on the iOS port by [Wahadinho](https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS), which in turn builds on the static recompilation work in [phys-winner/pc_decomp_ts2](https://github.com/phys-winner/pc_decomp_ts2).
 

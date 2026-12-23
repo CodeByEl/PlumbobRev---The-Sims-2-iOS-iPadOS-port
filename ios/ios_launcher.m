@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#import "ios_game_import.h"
+
 static NSString *const S2_WAHADINHO_URL    = @"https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS";
 static NSString *const S2_ANDROID_PORT_URL = @"https://github.com/phys-winner/pc_decomp_ts2";
 static NSString *const S2_CODEBYEL_URL     = @"https://github.com/CodeByEl/codebyel";
@@ -540,10 +542,130 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     S2PickerModeRestoreBackup,
 };
 
+static NSString *s2_runtime_dir(void) {
+    return [s2_sims_base_dir() stringByAppendingPathComponent:@"runtime"];
+}
+
+/* Packs present in an installed index: every <code>/TSData/Res/Objects.package it lists. */
+static NSArray<NSString *> *s2_zmi_pack_codes(NSString *zmiPath) {
+    NSData *z = [NSData dataWithContentsOfFile:zmiPath options:NSDataReadingMappedIfSafe error:nil];
+    const uint8_t *p = z.bytes;
+    NSMutableSet<NSString *> *codes = [NSMutableSet set];
+    for (NSUInteger i = 48; i + 34 <= z.length; ) {
+        NSUInteger n = s2_u16(p + i + 32);
+        if (i + 34 + n > z.length) break;
+        NSString *path = [[NSString alloc] initWithBytes:p + i + 34 length:n encoding:NSUTF8StringEncoding];
+        NSArray<NSString *> *parts = [path componentsSeparatedByString:@"/"];
+        if (parts.count == 4 && [parts[1] caseInsensitiveCompare:@"TSData"] == NSOrderedSame &&
+            [parts[2] caseInsensitiveCompare:@"Res"] == NSOrderedSame &&
+            [parts[3] caseInsensitiveCompare:@"Objects.package"] == NSOrderedSame)
+            [codes addObject:parts[0].uppercaseString];
+        i += 34 + n;
+    }
+    return [codes.allObjects sortedArrayUsingSelector:@selector(compare:)];
+}
+
+static NSString *s2_pack_list_text(const s2_import_plan *plan) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (uint16_t i = 0; i < plan->pack_count; i++) {
+        NSString *code = [NSString stringWithUTF8String:plan->packs[i].code] ?: @"?";
+        if (!plan->packs[i].valid)
+            code = [code stringByAppendingString:L(@" (incompleto)", @" (incomplete)", @" (incompleto)")];
+        [names addObject:code];
+    }
+    return names.count ? [names componentsJoinedByString:@", "] : L(@"nenhum", @"none", @"ninguno");
+}
+
+static NSString *s2_import_error_text(int code, NSString *detail) {
+    NSString *what;
+    switch (code) {
+        case S2_IMPORT_ERR_OPEN:
+            what = L(@"Não foi possível abrir o arquivo.", @"Could not open the file.", @"No se pudo abrir el archivo.");
+            break;
+        case S2_IMPORT_ERR_NOT_ZIP:
+        case S2_IMPORT_ERR_ZIP64:
+        case S2_IMPORT_ERR_MULTIDISK:
+            what = L(@"O arquivo não é um ZIP íntegro (ou está dividido em partes).",
+                     @"The file is not an intact ZIP (or it is split into parts).",
+                     @"El archivo no es un ZIP íntegro (o está dividido en partes).");
+            break;
+        case S2_IMPORT_ERR_EMPTY:
+            what = L(@"O ZIP não tem arquivos do jogo.", @"The ZIP has no game files.", @"El ZIP no tiene archivos del juego.");
+            break;
+        case S2_IMPORT_ERR_NO_BASE:
+            what = L(@"Não encontrei o jogo base no ZIP. A estrutura precisa ser Base/, EP1..EP9/, SP1..SP8/ como na Legacy Collection.",
+                     @"The base game was not found in the ZIP. The layout must be Base/, EP1..EP9/, SP1..SP8/ as in the Legacy Collection.",
+                     @"No encontré el juego base en el ZIP. La estructura debe ser Base/, EP1..EP9/, SP1..SP8/ como en Legacy Collection.");
+            break;
+        case S2_IMPORT_ERR_NO_EP9:
+            what = L(@"Falta a expansão EP9 no ZIP — o jogo não inicia sem ela.",
+                     @"The EP9 expansion is missing from the ZIP — the game does not start without it.",
+                     @"Falta la expansión EP9 en el ZIP — el juego no inicia sin ella.");
+            break;
+        case S2_IMPORT_ERR_METHOD:
+            what = L(@"O ZIP usa uma compressão não suportada (use Deflate ou sem compressão).",
+                     @"The ZIP uses unsupported compression (use Deflate or store).",
+                     @"El ZIP usa una compresión no compatible (usa Deflate o sin compresión).");
+            break;
+        case S2_IMPORT_ERR_ENCRYPTED:
+            what = L(@"O ZIP tem senha. Remova a proteção e importe de novo.",
+                     @"The ZIP is password protected. Remove it and import again.",
+                     @"El ZIP tiene contraseña. Quítala e importa de nuevo.");
+            break;
+        case S2_IMPORT_ERR_CRC:
+            what = L(@"Um arquivo do ZIP está corrompido (o CRC não confere).",
+                     @"A file inside the ZIP is corrupt (CRC mismatch).",
+                     @"Un archivo del ZIP está dañado (el CRC no coincide).");
+            break;
+        case S2_IMPORT_ERR_NO_SPACE:
+            what = L(@"Espaço insuficiente para preparar o game.zip.",
+                     @"Not enough storage to prepare game.zip.",
+                     @"Espacio insuficiente para preparar game.zip.");
+            break;
+        case S2_IMPORT_ERR_NAME:
+            what = L(@"Arquivo não encontrado dentro do ZIP.", @"File not found inside the ZIP.", @"Archivo no encontrado dentro del ZIP.");
+            break;
+        default:
+            what = L(@"Não foi possível preparar o ZIP do jogo.", @"Could not prepare the game ZIP.", @"No se pudo preparar el ZIP del juego.");
+            break;
+    }
+    return detail.length ? [NSString stringWithFormat:@"%@\n\n%@", what, detail] : what;
+}
+
+static NSString *s2_plan_summary_text(const s2_import_plan *plan) {
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    [lines addObject:[NSString stringWithFormat:L(@"Packs: %@", @"Packs: %@", @"Packs: %@"), s2_pack_list_text(plan)]];
+    [lines addObject:[NSString stringWithFormat:L(@"Arquivos do jogo: %lu (%@)", @"Game files: %lu (%@)", @"Archivos del juego: %lu (%@)"),
+                    (unsigned long)plan->entries_included, s2_fmt_bytes(plan->payload_size)]];
+    if (plan->append_size > 0)
+        [lines addObject:[NSString stringWithFormat:L(@"Descompactar agora: %@", @"To unpack now: %@", @"Descomprimir ahora: %@"),
+                        s2_fmt_bytes(plan->append_size)]];
+    else
+        [lines addObject:L(@"Nada a descompactar: o ZIP já está sem compressão.",
+                           @"Nothing to unpack: the ZIP is already stored.",
+                           @"Nada que descomprimir: el ZIP ya está sin compresión.")];
+    [lines addObject:[NSString stringWithFormat:@"Sims2EP9.exe: %@",
+                     plan->has_exe ? [NSString stringWithUTF8String:plan->exe_name]
+                                   : L(@"não está no ZIP", @"not in the ZIP", @"no está en el ZIP")]];
+    [lines addObject:[NSString stringWithFormat:@"ijl15.dll: %@",
+                     plan->has_dll ? [NSString stringWithUTF8String:plan->dll_name]
+                                   : L(@"não está no ZIP", @"not in the ZIP", @"no está en el ZIP")]];
+    if (plan->files_ignored)
+        [lines addObject:[NSString stringWithFormat:L(@"%u arquivo(s) fora dos packs serão ignorados",
+                                                    @"%u file(s) outside the packs will be ignored",
+                                                    @"%u archivo(s) fuera de los packs se ignorarán"), plan->files_ignored]];
+    return [lines componentsJoinedByString:@"\n"];
+}
+
 @interface Sims2LauncherViewController : UIViewController <UIDocumentPickerDelegate>
 - (void)onCreateSaveProfileTapped;
 - (void)createSaveProfileNamed:(NSString *)name copyActiveSaves:(BOOL)copyActiveSaves;
 - (void)onSelectSaveProfile:(UIButton *)sender;
+- (void)updateProgress:(float)frac detail:(NSString *)detail;
+- (void)onVerifyArchive;
+- (void)importGameArchive:(NSURL *)url;
+- (BOOL)urlIsZipArchive:(NSURL *)url;
+- (void)runGameArchiveImport:(NSURL *)url scoped:(BOOL)scoped;
 @property (nonatomic, copy) void (^onPlay)(void);
 @property (nonatomic, strong) UIButton *playButton;
 @property (nonatomic, strong) UILabel *statusBanner;
@@ -574,6 +696,13 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 @property (nonatomic, strong) UIButton *muteButton;
 @property (nonatomic, assign) BOOL bgmMuted;
 @end
+
+/* Called from the import worker thread; the UI hop keeps UIKit on the main queue. */
+static void s2_import_progress_cb(double fraction, const char *detail, void *user) {
+    Sims2LauncherViewController *launcher = (__bridge Sims2LauncherViewController *)user;
+    NSString *label = detail ? [NSString stringWithUTF8String:detail] : @"";
+    [launcher updateProgress:(float)fraction detail:label ?: @""];
+}
 
 @implementation Sims2LauncherViewController
 
@@ -1135,7 +1264,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     self.filesListLabel.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.90];
     self.filesListLabel.numberOfLines = 0;
 
-    UIButton *importBtn = [self makeActionBtn:L(@"Importar arquivos (game.zip, .zmi, EP9)", @"Import files (game.zip, .zmi, EP9)", @"Importar archivos (game.zip, .zmi, EP9)")
+    UIButton *importBtn = [self makeActionBtn:L(@"Importar arquivos do jogo (ZIP)", @"Import game files (ZIP)", @"Importar archivos del juego (ZIP)")
                                            bg:[UIColor colorWithRed:0.20 green:0.42 blue:0.82 alpha:1.0]
                                            fg:[UIColor whiteColor]
                                        action:@selector(onImportTapped)];
@@ -1143,11 +1272,15 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
                                             bg:[[UIColor whiteColor] colorWithAlphaComponent:0.12]
                                             fg:[UIColor whiteColor]
                                         action:@selector(refreshStatus)];
+    UIButton *verifyBtn = [self makeActionBtn:L(@"Verificar integridade do game.zip", @"Verify game.zip integrity", @"Verificar integridad de game.zip")
+                                           bg:[UIColor systemGreenColor] colorWithAlphaComponent:0.30]
+                                           fg:[UIColor whiteColor]
+                                       action:@selector(onVerifyArchive)];
     UIButton *guideBtn = [self makeActionBtn:L(@"Guia de primeiro uso", @"First-time setup guide", @"Guía de primer uso")
                                           bg:[[UIColor systemTealColor] colorWithAlphaComponent:0.28]
                                           fg:[UIColor whiteColor]
                                       action:@selector(onShowGuide)];
-    [root addArrangedSubview:[self makeCard:L(@"ARQUIVOS DO JOGO", @"GAME FILES", @"ARCHIVOS DEL JUEGO") content:@[self.filesListLabel, importBtn, refreshBtn, guideBtn]]];
+    [root addArrangedSubview:[self makeCard:L(@"ARQUIVOS DO JOGO", @"GAME FILES", @"ARCHIVOS DEL JUEGO") content:@[self.filesListLabel, importBtn, verifyBtn, refreshBtn, guideBtn]]];
 
     // Card 1: Idioma, preferências e limpeza de cache (aba Ajustes)
     self.langCodes = @[@"brazilian", @"portuguese", @"english", @"spanish"];
@@ -1601,9 +1734,9 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 
 - (void)onShowGuide {
     NSString *msg = [NSString stringWithFormat:
-        L(@"1) Versão compatível:\n%@\n\n2) Arquivos necessários (conforme o GitHub do Wahadinho):\n• game.zip\n• game.zmi\n• Sims2EP9.exe\n• ijl15.dll\n\n3) Como obter e importar:\nConsulte as instruções completas no repositório do Wahadinho para gerar/preparar os arquivos da versão correta. Depois toque em \"Importar arquivos\" na aba Início e selecione os 4 arquivos — o launcher coloca cada um na pasta certa automaticamente.\n\n4) Expansões:\nNa aba Expansões, importe um .zip contendo pastas EPx/SPx.\n\n5) Espaço livre:\nMantenha alguns GB livres antes de importar ou restaurar backups.",
-          @"1) Compatible version:\n%@\n\n2) Required files (per Wahadinho's GitHub):\n• game.zip\n• game.zmi\n• Sims2EP9.exe\n• ijl15.dll\n\n3) How to prepare and import:\nFollow the full setup instructions in Wahadinho's repository for the matching version. Then tap \"Import files\" on Home and select all 4 files — the launcher places each one automatically.\n\n4) Expansions:\nOn the Expansions tab, import a .zip containing EPx/SPx folders.\n\n5) Free space:\nKeep a few GB free before importing or restoring backups.",
-          @"1) Versión compatible:\n%@\n\n2) Archivos necesarios (según el GitHub de Wahadinho):\n• game.zip\n• game.zmi\n• Sims2EP9.exe\n• ijl15.dll\n\n3) Cómo preparar e importar:\nSigue las instrucciones completas en el repositorio de Wahadinho para la versión compatible. Luego toca \"Importar archivos\" en Inicio y selecciona los 4 archivos.\n\n4) Expansiones:\nEn la pestaña Expansiones, importa un .zip con carpetas EPx/SPx.\n\n5) Espacio libre:\nMantén varios GB libres antes de importar o restaurar."),
+        L(@"1) Versão compatível:\n%@\n\n2) O que importar:\nUm único ZIP com as pastas do jogo: Base, EP1..EP9 e SP1..SP8 (a mesma estrutura da Legacy Collection). O ZIP pode ter uma pasta externa; o launcher encontra o jogo dentro dela. Se o ZIP já trouxer EP9/TSBin/Sims2EP9.exe e ijl15.dll, eles são instalados automaticamente.\n\n3) Como importar:\nToque em \"Importar arquivos do jogo (ZIP)\" na aba Início e escolha o arquivo. O launcher confere a estrutura (base + EP9), cria o game.zip e o game.zmi e mostra o progresso.\n\n4) Se faltar o executável:\nImporte Sims2EP9.exe e ijl15.dll na mesma seleção; eles vão para Sims2/runtime.\n\n5) Expansões:\nOs packs dentro do ZIP já ficam ativos. A aba Expansões serve para instalar packs soltos depois.\n\n6) Espaço livre:\nO launcher avisa antes de descompactar; mantenha livre o tamanho dos arquivos comprimidos dentro do ZIP.\n\n7) Conferir depois:\nUse \"Verificar integridade do game.zip\".",
+          @"1) Compatible version:\n%@\n\n2) What to import:\nA single ZIP with the game folders: Base, EP1..EP9 and SP1..SP8 (the Legacy Collection layout). The ZIP may sit inside a wrapper folder; the launcher finds the game inside it. If the ZIP also carries EP9/TSBin/Sims2EP9.exe and ijl15.dll they are installed automatically.\n\n3) How to import:\nTap \"Import game files (ZIP)\" on Home and pick the file. The launcher checks the layout (base + EP9), creates game.zip and game.zmi and shows progress.\n\n4) Missing executable:\nImport Sims2EP9.exe and ijl15.dll in the same selection; they land in Sims2/runtime.\n\n5) Expansions:\nPacks inside the ZIP are active right away. The Expansions tab installs loose packs later.\n\n6) Free space:\nThe launcher warns before unpacking; keep free the size of the compressed files inside the ZIP.\n\n7) Checking later:\nUse \"Verify game.zip integrity\".",
+          @"1) Versión compatible:\n%@\n\n2) Qué importar:\nUn único ZIP con las carpetas del juego: Base, EP1..EP9 y SP1..SP8 (la estructura de Legacy Collection). El ZIP puede estar dentro de una carpeta externa. Si el ZIP trae EP9/TSBin/Sims2EP9.exe e ijl15.dll se instalan solos.\n\n3) Cómo importar:\nToca \"Importar archivos del juego (ZIP)\" en Inicio y elige el archivo. El launcher comprueba la estructura (base + EP9), crea game.zip y game.zmi y muestra el progreso.\n\n4) Si falta el ejecutable:\nImporta Sims2EP9.exe e ijl15.dll en la misma selección; van a Sims2/runtime.\n\n5) Expansiones:\nLos packs del ZIP quedan activos. La pestaña Expansiones instala packs sueltos después.\n\n6) Espacio libre:\nEl launcher avisa antes de descomprimir.\n\n7) Comprobar después:\nUsa \"Verificar integridad de game.zip\"."),
         S2_REQUIRED_VERSION];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Guia de primeiro uso", @"First-time guide", @"Guía de primer uso")
         message:msg preferredStyle:UIAlertControllerStyleAlert];
@@ -1620,6 +1753,15 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         BOOL ok = st[k].boolValue;
         [lines addObject:[NSString stringWithFormat:@"%@  %@", ok ? @"✓" : @"✗", k]];
     }
+    NSString *baseDir = s2_sims_base_dir();
+    NSString *zmiPath = [baseDir stringByAppendingPathComponent:@"game.zmi"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:zmiPath])
+        zmiPath = [[baseDir stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zmi"];
+    NSArray<NSString *> *installedPacks = [[NSFileManager defaultManager] fileExistsAtPath:zmiPath]
+        ? s2_zmi_pack_codes(zmiPath) : @[];
+    [lines addObject:@""];
+    [lines addObject:[NSString stringWithFormat:L(@"Packs no índice: %@", @"Packs in the index: %@", @"Packs en el índice: %@"),
+                    installedPacks.count ? [installedPacks componentsJoinedByString:@", "] : L(@"nenhum", @"none", @"ninguno")]];
     self.filesListLabel.text = [lines componentsJoinedByString:@"\n"];
 
     if (ready) {
@@ -2100,6 +2242,10 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         if (urls.firstObject) [self restoreBackupFromPath:urls.firstObject.path scopedURL:urls.firstObject];
         return;
     }
+    if (urls.count == 1 && [self urlIsZipArchive:urls.firstObject]) {
+        [self importGameArchive:urls.firstObject];
+        return;
+    }
 
     [self showProgress:L(@"Importando arquivos…", @"Importing files…", @"Importando archivos…")
                 detail:L(@"Verificando espaço…", @"Checking storage…", @"Verificando espacio…")];
@@ -2164,6 +2310,195 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
                              failed.count ? [NSString stringWithFormat:@"\nFalhas: %@", [failed componentsJoinedByString:@", "]] : @""];
             if (noSpace) msg = [msg stringByAppendingFormat:L(@"\n\nEspaço livre atual: %@", @"\n\nCurrent free space: %@", @"\n\nEspacio libre actual: %@"), s2_fmt_bytes(s2_free_disk_bytes())];
             [self showAlert:L(@"Importação concluída", @"Import finished", @"Importación terminada") message:msg];
+        });
+    });
+}
+
+/* ---------------------------------------------------------------- game ZIP import */
+
+- (BOOL)urlIsZipArchive:(NSURL *)url {
+    if ([url.pathExtension.lowercaseString isEqualToString:@"zip"]) return YES;
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    FILE *f = fopen(url.path.fileSystemRepresentation, "rb");
+    unsigned char magic[4] = {0};
+    BOOL zip = f && fread(magic, 1, 4, f) == 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
+    if (f) fclose(f);
+    if (scoped) [url stopAccessingSecurityScopedResource];
+    return zip;
+}
+
+- (void)importGameArchive:(NSURL *)url {
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSString *path = url.path;
+    [self showProgress:L(@"Analisando o ZIP…", @"Inspecting the ZIP…", @"Analizando el ZIP…") detail:url.lastPathComponent];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char err[512] = {0};
+        s2_import_plan plan;
+        int rc = s2_import_scan(path.fileSystemRepresentation, &plan, err, sizeof err);
+        NSString *detail = err[0] ? [NSString stringWithUTF8String:err] : @"";
+        NSString *summary = rc == S2_IMPORT_OK ? s2_plan_summary_text(&plan) : nil;
+        BOOL hasExe = plan.has_exe, hasDll = plan.has_dll;
+        s2_import_free(&plan);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self hideProgress];
+            if (rc != S2_IMPORT_OK) {
+                if (scoped) [url stopAccessingSecurityScopedResource];
+                [self showAlert:L(@"ZIP não reconhecido", @"Unrecognised ZIP", @"ZIP no reconocido")
+                        message:s2_import_error_text(rc, detail)];
+                return;
+            }
+            NSString *message = summary;
+            if (!hasExe || !hasDll)
+                message = [message stringByAppendingFormat:@"\n\n%@",
+                           L(@"O Sims2EP9.exe e/ou o ijl15.dll não estão no ZIP; importe os dois juntos depois para poder jogar.",
+                             @"Sims2EP9.exe and/or ijl15.dll are not in the ZIP; import both afterwards to play.",
+                             @"Sims2EP9.exe y/o ijl15.dll no están en el ZIP; impórtalos después para jugar.")];
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Preparar o jogo", @"Prepare the game", @"Preparar el juego")
+                                                                     message:message
+                                                              preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:L(@"Cancelar", @"Cancel", @"Cancelar") style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+                (void)action;
+                if (scoped) [url stopAccessingSecurityScopedResource];
+            }]];
+            [ac addAction:[UIAlertAction actionWithTitle:L(@"Importar", @"Import", @"Importar") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                (void)action;
+                [self runGameArchiveImport:url scoped:scoped];
+            }]];
+            [self presentViewController:ac animated:YES completion:nil];
+        });
+    });
+}
+
+- (void)runGameArchiveImport:(NSURL *)url scoped:(BOOL)scoped {
+    NSString *sourcePath = url.path;
+    [self showProgress:L(@"Preparando o game.zip…", @"Preparing game.zip…", @"Preparando game.zip…")
+                detail:L(@"Preparando…", @"Preparing…", @"Preparando…")];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *base = s2_sims_base_dir();
+        NSString *zipPath = [base stringByAppendingPathComponent:@"game.zip"];
+        NSString *zmiPath = [base stringByAppendingPathComponent:@"game.zmi"];
+        NSString *runtime = s2_runtime_dir();
+        [fm createDirectoryAtPath:runtime withIntermediateDirectories:YES attributes:nil error:nil];
+
+        char err[512] = {0};
+        int rc = S2_IMPORT_OK;
+        BOOL madeCopy = NO;
+        s2_import_plan plan;
+        memset(&plan, 0, sizeof plan);
+
+        NSString *previousZip = [base stringByAppendingPathComponent:@".game.zip.previous"];
+        [fm removeItemAtPath:previousZip error:nil];
+        if (![sourcePath isEqualToString:zipPath]) {
+            if ([fm fileExistsAtPath:zipPath] && ![fm moveItemAtPath:zipPath toPath:previousZip error:nil])
+                [fm removeItemAtPath:zipPath error:nil];
+            NSError *moveError = nil;
+            if (![fm moveItemAtPath:sourcePath toPath:zipPath error:&moveError]) {
+                unsigned long long size = s2_dir_size(sourcePath);
+                if (s2_free_disk_bytes() < size + (128ULL * 1024 * 1024)) {
+                    rc = S2_IMPORT_ERR_NO_SPACE;
+                } else if (!s2_copy_file_with_progress(sourcePath, zipPath, size, 0, size,
+                                                       L(@"Cópia do ZIP", @"Copying the ZIP", @"Copia del ZIP"),
+                                                       ^(float frac, NSString *detail) {
+                    [self updateProgress:frac * 0.5f detail:detail];
+                })) {
+                    rc = S2_IMPORT_ERR_IO;
+                }
+                madeCopy = YES;
+            }
+        }
+        if (scoped) [url stopAccessingSecurityScopedResource];
+
+        if (rc == S2_IMPORT_OK)
+            rc = s2_import_scan(zipPath.fileSystemRepresentation, &plan, err, sizeof err);
+        if (rc == S2_IMPORT_OK && plan.has_exe) {
+            NSString *dest = [runtime stringByAppendingPathComponent:@"Sims2EP9.exe"];
+            [fm removeItemAtPath:dest error:nil];
+            rc = s2_import_extract(zipPath.fileSystemRepresentation, &plan, "Sims2EP9.exe",
+                                   dest.fileSystemRepresentation, err, sizeof err);
+        }
+        if (rc == S2_IMPORT_OK && plan.has_dll) {
+            NSString *dest = [runtime stringByAppendingPathComponent:@"ijl15.dll"];
+            [fm removeItemAtPath:dest error:nil];
+            rc = s2_import_extract(zipPath.fileSystemRepresentation, &plan, "ijl15.dll",
+                                   dest.fileSystemRepresentation, err, sizeof err);
+        }
+        if (rc == S2_IMPORT_OK)
+            rc = s2_import_build(zipPath.fileSystemRepresentation, &plan, zmiPath.fileSystemRepresentation,
+                                 s2_import_progress_cb, (__bridge void *)self, err, sizeof err);
+
+        BOOL hasExe = plan.has_exe, hasDll = plan.has_dll;
+        NSString *packs = s2_pack_list_text(&plan);
+        NSString *detail = err[0] ? [NSString stringWithUTF8String:err] : @"";
+        s2_import_free(&plan);
+        if (rc != S2_IMPORT_OK) {
+            if (madeCopy) [fm removeItemAtPath:zipPath error:nil];
+            if (![fm fileExistsAtPath:zipPath] && [fm fileExistsAtPath:previousZip])
+                [fm moveItemAtPath:previousZip toPath:zipPath error:nil];
+        } else if ([fm fileExistsAtPath:previousZip]) {
+            [fm removeItemAtPath:previousZip error:nil];
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self hideProgress];
+            [self refreshStatus];
+            if (rc != S2_IMPORT_OK) {
+                [self showAlert:L(@"Falha ao preparar o jogo", @"Could not prepare the game", @"No se pudo preparar el juego")
+                        message:s2_import_error_text(rc, detail)];
+                return;
+            }
+            NSMutableString *msg = [NSMutableString stringWithFormat:
+                L(@"game.zip e game.zmi criados.\n\nPacks: %@", @"game.zip and game.zmi created.\n\nPacks: %@", @"game.zip y game.zmi creados.\n\nPacks: %@"), packs];
+            if (!hasExe || !hasDll)
+                [msg appendString:[NSString stringWithFormat:@"\n\n%@",
+                    L(@"Atenção: importe o Sims2EP9.exe e o ijl15.dll (selecione os dois juntos) para poder jogar.",
+                      @"Warning: import Sims2EP9.exe and ijl15.dll (select both together) to play.",
+                      @"Aviso: importa Sims2EP9.exe e ijl15.dll (selecciona ambos) para jugar.")]];
+            else
+                [msg appendString:[NSString stringWithFormat:@"\n\n%@",
+                    L(@"Sims2EP9.exe e ijl15.dll instalados em runtime/.",
+                      @"Sims2EP9.exe and ijl15.dll installed under runtime/.",
+                      @"Sims2EP9.exe e ijl15.dll instalados en runtime/.")]];
+            [self showAlert:L(@"Pronto para jogar", @"Ready to play", @"Listo para jugar") message:msg];
+        });
+    });
+}
+
+- (void)onVerifyArchive {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *base = s2_sims_base_dir();
+    NSString *zipPath = [base stringByAppendingPathComponent:@"game.zip"];
+    NSString *zmiPath = [base stringByAppendingPathComponent:@"game.zmi"];
+    if (![fm fileExistsAtPath:zipPath] || ![fm fileExistsAtPath:zmiPath]) {
+        zipPath = [[base stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zip"];
+        zmiPath = [[base stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zmi"];
+    }
+    if (![fm fileExistsAtPath:zipPath] || ![fm fileExistsAtPath:zmiPath]) {
+        [self showAlert:L(@"Nada para verificar", @"Nothing to verify", @"Nada que verificar")
+                message:L(@"Importe o ZIP do jogo primeiro.", @"Import the game ZIP first.", @"Importa el ZIP del juego primero.")];
+        return;
+    }
+    [self showProgress:L(@"Verificando o game.zip…", @"Checking game.zip…", @"Verificando game.zip…") detail:@"game.zip"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char err[512] = {0};
+        s2_import_plan plan;
+        int rc = s2_import_verify(zipPath.fileSystemRepresentation, zmiPath.fileSystemRepresentation, &plan, err, sizeof err);
+        NSString *report;
+        if (rc == S2_IMPORT_OK) {
+            report = [NSString stringWithFormat:
+                L(@"game.zip: íntegro (%@)\ngame.zmi: corresponde ao arquivo\nArquivos indexados: %u\nPacks: %@",
+                  @"game.zip: intact (%@)\ngame.zmi: matches the archive\nIndexed files: %u\nPacks: %@",
+                  @"game.zip: íntegro (%@)\ngame.zmi: corresponde al archivo\nArchivos indexados: %u\nPacks: %@"),
+                s2_fmt_bytes(plan.payload_size), plan.entries_included, s2_pack_list_text(&plan)];
+        } else {
+            report = s2_import_error_text(rc, err[0] ? [NSString stringWithUTF8String:err] : @"");
+        }
+        s2_import_free(&plan);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self hideProgress];
+            [self showAlert:(rc == S2_IMPORT_OK ? L(@"Verificação", @"Check", @"Verificación")
+                                                : L(@"Problemas encontrados", @"Problems found", @"Problemas encontrados"))
+                    message:report];
         });
     });
 }

@@ -62,15 +62,14 @@ The in-game HUD also provides controls for wall visibility, object rotation, pau
 ## Using the launcher
 
 1. Install an IPA built from this repository using a supported sideloading tool.
-2. Open the app and choose **Import files**.
-3. Select the required files from your legally obtained game installation:
-   - `game.zip`
-   - `game.zmi`
-   - `Sims2EP9.exe`
-   - `ijl15.dll`
-4. Follow the import status and progress in the launcher, then choose **Play**.
+2. Open the app and choose **Import game files (ZIP)**.
+3. Select one ZIP holding your legally obtained game installation, with the Legacy Collection layout:
+   - `Base/`, `EP1/` … `EP9/`, `SP1/` … `SP8/` folders (a wrapper folder around them is fine);
+   - optionally `EP9/TSBin/Sims2EP9.exe` and `EP9/TSBin/ijl15.dll`.
+4. Review the summary the launcher shows (packs found, size to unpack, binaries detected) and confirm.
+5. Follow the progress, then choose **Play**.
 
-The launcher places the files in the locations expected by the port. Use the **Expansions** section to import a ZIP containing complete supported `EPx`/`SPx` folders, including a valid `TSData/Res/Objects.package`; incomplete archives are rejected instead of being shown as installed. In **Saves**, create an empty profile or copy the active profile, then select the profile to use on the next game launch. Existing saves are kept in the default profile. Backups and restores apply to the selected profile. The launcher also provides language preferences and an optional performance-log switch.
+The launcher inspects the ZIP, checks the layout (base game and EP9 are required), writes `game.zip` and its `game.zmi` index in the locations the port expects, and installs `Sims2EP9.exe` and `ijl15.dll` into `Sims2/runtime` when the ZIP carries them. Files that are already stored keep their offsets, so an uncompressed archive is indexed without being copied; compressed entries are unpacked into the same file, which needs free space equal to their uncompressed size. Select `game.zip`, `game.zmi`, `Sims2EP9.exe` and `ijl15.dll` together instead when you already have the prepared files. **Verify game.zip integrity** re-checks the installed pair at any time. Use the **Expansions** section to import a ZIP containing complete supported `EPx`/`SPx` folders, including a valid `TSData/Res/Objects.package`; incomplete archives are rejected instead of being shown as installed. In **Saves**, create an empty profile or copy the active profile, then select the profile to use on the next game launch. Existing saves are kept in the default profile. Backups and restores apply to the selected profile. The launcher also provides language preferences and an optional performance-log switch.
 
 To access app documents through Files, launch the app once and open **Files → On My iPad → The Sims 2**. Startup and runtime diagnostics are written to `Sims2/boot.log`; performance data is written to `Sims2/perf.log` when logging is enabled.
 

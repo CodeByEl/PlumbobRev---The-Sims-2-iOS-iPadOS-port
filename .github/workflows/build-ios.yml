@@ -13,7 +13,7 @@ jobs:
         with:
           submodules: recursive
       - name: PlumbobRev
-        run: python3 tools/plumbob_patch.py
+        run: python3 tools/pumbob_patch.py
       - name: Baixar dependencias
         shell: python3 {0}
         run: |

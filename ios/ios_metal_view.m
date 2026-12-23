@@ -1,3 +1,5 @@
+#include <math.h>
+
 static void pulse_key(uint32_t vk) {
     void_input_key(vk, 1);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
@@ -109,8 +111,12 @@ static void pulse_key(uint32_t vk) {
 }
 - (void)layoutSubviews { [super layoutSubviews]; [self updateDrawableSize]; }
 - (void)updateDrawableSize {
-    CGFloat s = self.contentScaleFactor;
-    int w = MAX(640, (int)(self.bounds.size.width * s)), h = MAX(480, (int)(self.bounds.size.height * s));
+    static const CGFloat scales[] = {1.0, 0.75, 0.50, 0.25};
+    NSInteger scaleIndex = [[NSUserDefaults standardUserDefaults] integerForKey:@"S2RenderResolutionIndex"];
+    scaleIndex = MIN(MAX(scaleIndex, 0), (NSInteger)(sizeof scales / sizeof scales[0]) - 1);
+    CGFloat s = self.contentScaleFactor * scales[scaleIndex];
+    int w = MAX(1, (int)llround(self.bounds.size.width * s));
+    int h = MAX(1, (int)llround(self.bounds.size.height * s));
     ((CAMetalLayer *)self.layer).drawableSize = CGSizeMake(w, h);
     pthread_mutex_lock(&g_win_lock);
     if (w != g_win_w || h != g_win_h) { g_win_w = w; g_win_h = h; g_window_serial++; }

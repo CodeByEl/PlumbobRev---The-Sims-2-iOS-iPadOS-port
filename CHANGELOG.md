@@ -20,11 +20,14 @@ Compared with the Wahadinho port at the shared base commit [`609fe1c`](https://g
 - **Save backups:** Added creating, sharing, restoring, listing, and deleting backups of user data.
 - **Localization and preferences:** Added launcher text in Portuguese, English, and Spanish, plus language selection and settings for optional performance logging.
 - **Performance HUD and logs:** Added optional FPS, memory usage, peak memory, available memory, and thermal-state reporting.
+- **In-game FPS counter:** Added a separate optional live FPS display in the upper-left corner of the game screen.
+- **Render resolution settings:** Added native, 75%, 50%, and 25% render-scale options.
 - **Launcher music:** Added background music with a mute toggle.
 
 ### Improved
 - **Touch camera and input handling:** Refined touch/gesture and pointer interaction in the game view, including more robust pointer movement and button press/release handling. Added physical keyboard and trackpad/mouse pointer input support.
 - **Placement controls:** Added in-game placement controls for adjusting height, rotating, confirming, or cancelling placement.
 - **Packaging and app assets:** Updated IPA packaging to bundle launcher music and license notices, and updated the app icon.
+- **About and support links:** Expanded project credits with repository links and Ko-fi support buttons for Wahadinho and CodeByEl; removed the Wahadinho repository shortcut from the Home tab.
 
 This entry is scoped to changes in this repository after the shared base. The original port already had its core iOS/Metal rendering, audio backend, archive mounting, and multi-touch camera gestures. Later upstream changes are not attributed here; for example, Wahadinho's subsequent v1.3.0 commit added Buy-mode Anchor controls and Magic Keyboard/Bluetooth mouse support.

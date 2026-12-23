@@ -20,7 +20,8 @@ PlumbobRev adds a native game launcher, on-device file and save management, refi
 - **Save management:** Creates, shares, restores, and removes backups of user data.
 - **Touch and pointer refinements:** Improves game-view input handling for touch, physical keyboards, trackpads, and mouse pointers.
 - **Placement controls:** On-screen controls for adjusting placement height, rotating, confirming, and cancelling.
-- **Performance diagnostics:** Optional FPS, memory, and thermal reporting in a HUD and `perf.log`.
+- **Performance diagnostics:** An optional live FPS counter in the game's upper-left corner, plus optional FPS, memory, and thermal reporting in `perf.log`.
+- **Render resolution:** Choose native resolution or 75%, 50%, and 25% render scale in launcher settings. The selection applies the next time the game starts.
 - **Localized preferences:** Launcher interface and language selection for Portuguese, English, and Spanish.
 - **App packaging:** The IPA package includes launcher music and license notices.
 
@@ -29,7 +30,7 @@ PlumbobRev adds a native game launcher, on-device file and save management, refi
 The iOS port adapts the game's statically recompiled x86 code and Android-oriented runtime to ARM64 iOS/iPadOS:
 
 - **Darwin and Mach-O compatibility:** Uses an iOS-safe guest address-space base, Mach-O shim registration, and compatibility bridges for Linux/POSIX calls that differ on Darwin.
-- **Graphics:** Runs the game's OpenGL ES renderer through ANGLE's Metal backend. A runtime shader rewriter adapts GLSL ES 3.10 shaders to GLSL ES 3.00, and post-link bindings connect the game's uniform buffers and textures.
+- **Graphics:** Runs the game's OpenGL ES renderer through ANGLE's Metal backend. A runtime shader rewriter adapts GLSL ES 3.10 shaders to GLSL ES 3.00, and post-link bindings connect the game's uniform buffers and textures. The launcher can lower the Metal drawable resolution while retaining the device's native display scale.
 - **Audio:** Uses a native 48 kHz CoreAudio `AudioQueue` backend for stereo PCM output.
 - **Game data and textures:** Mounts `game.zip` with its `game.zmi` index without extracting the full archive, and supports ASTC 4x4 texture data.
 - **iPad interaction:** UIKit translates touch, keyboard, trackpad, and mouse input into game controls. The launcher also uses the Files app document interface to import user-provided game files.
@@ -100,8 +101,8 @@ Builds require macOS and Xcode with the iOS SDK. The source build also requires 
 
 AI-assisted development was used in work on the iOS port, including Darwin/Mach-O adaptation, GLES 3.0 shader support, CoreAudio, and UIKit multitouch controls.
 
-### Support the iOS port author
+### Support development
 
-Support Wahadinho's work at [ko-fi.com/wahadinho](https://ko-fi.com/wahadinho).
+Support the iOS port author, Wahadinho, at [ko-fi.com/wahadinho](https://ko-fi.com/wahadinho), or support PlumbobRev improvements by CodeByEl at [ko-fi.com/codebyel](https://ko-fi.com/codebyel).
 
 PlumbobRev is an unofficial community project and is not affiliated with or endorsed by Electronic Arts. You must own the original game and provide your own game files. For implementation details, see [IOS_FIXES.md](IOS_FIXES.md); for the project history, see [CHANGELOG.md](CHANGELOG.md).

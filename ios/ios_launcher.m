@@ -10,6 +10,9 @@
 static NSString *const S2_WAHADINHO_URL    = @"https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS";
 static NSString *const S2_ANDROID_PORT_URL = @"https://github.com/phys-winner/pc_decomp_ts2";
 static NSString *const S2_CODEBYEL_URL     = @"https://github.com/CodeByEl/codebyel";
+static NSString *const S2_ANGLE_IOS_URL    = @"https://github.com/jm2/angle-ios";
+static NSString *const S2_WAHADINHO_KOFI_URL = @"https://ko-fi.com/wahadinho";
+static NSString *const S2_CODEBYEL_KOFI_URL = @"https://ko-fi.com/codebyel";
 static NSString *const S2_REQUIRED_VERSION = @"The Sims 2 Legacy Collection (Steam build 18015495)";
 
 static NSString *s2_sims_base_dir(void) {
@@ -385,6 +388,8 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 @property (nonatomic, strong) UILabel *filesListLabel;
 @property (nonatomic, strong) UISegmentedControl *langControl;
 @property (nonatomic, strong) UISwitch *perfSwitch;
+@property (nonatomic, strong) UISwitch *fpsHudSwitch;
+@property (nonatomic, strong) UISegmentedControl *resolutionControl;
 @property (nonatomic, strong) NSMutableSet<NSString *> *disabledPacks;
 @property (nonatomic, strong) NSArray<NSString *> *langCodes;
 @property (nonatomic, assign) NSInteger tab;
@@ -980,11 +985,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
                                           bg:[[UIColor systemTealColor] colorWithAlphaComponent:0.28]
                                           fg:[UIColor whiteColor]
                                       action:@selector(onShowGuide)];
-    UIButton *wahaBtn = [self makeLinkBtn:L(@"↗ Abrir repositório do Wahadinho no GitHub",
-                                            @"↗ Open Wahadinho's GitHub repository",
-                                            @"↗ Abrir repositorio de Wahadinho en GitHub")
-                                urlString:S2_WAHADINHO_URL];
-    [root addArrangedSubview:[self makeCard:L(@"ARQUIVOS DO JOGO", @"GAME FILES", @"ARCHIVOS DEL JUEGO") content:@[self.filesListLabel, importBtn, refreshBtn, guideBtn, wahaBtn]]];
+    [root addArrangedSubview:[self makeCard:L(@"ARQUIVOS DO JOGO", @"GAME FILES", @"ARCHIVOS DEL JUEGO") content:@[self.filesListLabel, importBtn, refreshBtn, guideBtn]]];
 
     // Card 1: Idioma, preferências e limpeza de cache (aba Ajustes)
     self.langCodes = @[@"brazilian", @"portuguese", @"english", @"spanish"];
@@ -1001,7 +1002,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     perfRow.axis = UILayoutConstraintAxisHorizontal;
     perfRow.alignment = UIStackViewAlignmentCenter;
     UILabel *perfLbl = [[UILabel alloc] init];
-    perfLbl.text = L(@"Log de FPS / RAM / Temperatura (perf.log)", @"FPS / RAM / heat counter", @"Contador de FPS / RAM / calor");
+    perfLbl.text = L(@"Gravar log de FPS / RAM / temperatura (perf.log)", @"Write FPS / RAM / thermal log (perf.log)", @"Guardar registro de FPS / RAM / temperatura (perf.log)");
     perfLbl.font = [UIFont systemFontOfSize:13];
     perfLbl.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.85];
     perfLbl.numberOfLines = 0;
@@ -1014,6 +1015,40 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     [perfRow addArrangedSubview:perfLbl];
     [perfRow addArrangedSubview:self.perfSwitch];
 
+    UIStackView *fpsHudRow = [[UIStackView alloc] init];
+    fpsHudRow.axis = UILayoutConstraintAxisHorizontal;
+    fpsHudRow.alignment = UIStackViewAlignmentCenter;
+    UILabel *fpsHudLabel = [[UILabel alloc] init];
+    fpsHudLabel.text = L(@"Contador de FPS na tela do jogo", @"In-game FPS counter", @"Contador de FPS en el juego");
+    fpsHudLabel.font = [UIFont systemFontOfSize:13];
+    fpsHudLabel.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.85];
+    fpsHudLabel.numberOfLines = 0;
+    [fpsHudLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    self.fpsHudSwitch = [[UISwitch alloc] init];
+    self.fpsHudSwitch.on = [fm fileExistsAtPath:[base stringByAppendingPathComponent:@"fps_hud_enable"]];
+    [self.fpsHudSwitch setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.fpsHudSwitch setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.fpsHudSwitch addTarget:self action:@selector(onFPSHudChanged) forControlEvents:UIControlEventValueChanged];
+    [fpsHudRow addArrangedSubview:fpsHudLabel];
+    [fpsHudRow addArrangedSubview:self.fpsHudSwitch];
+
+    UILabel *resolutionLabel = [[UILabel alloc] init];
+    resolutionLabel.text = L(@"Resolução de renderização (aplica ao iniciar o jogo)", @"Render resolution (applies next game launch)", @"Resolución de renderizado (se aplica al iniciar el juego)");
+    resolutionLabel.font = [UIFont systemFontOfSize:13];
+    resolutionLabel.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.85];
+    resolutionLabel.numberOfLines = 0;
+    self.resolutionControl = [[UISegmentedControl alloc] initWithItems:@[
+        L(@"Nativa", @"Native", @"Nativa"), @"75%", @"50%", @"25%"
+    ]];
+    NSInteger resolutionIndex = [[NSUserDefaults standardUserDefaults] integerForKey:@"S2RenderResolutionIndex"];
+    self.resolutionControl.selectedSegmentIndex = MIN(MAX(resolutionIndex, 0), 3);
+    if (@available(iOS 13.0, *)) {
+        self.resolutionControl.selectedSegmentTintColor = [UIColor colorWithRed:0.20 green:0.42 blue:0.82 alpha:1.0];
+        [self.resolutionControl setTitleTextAttributes:@{NSForegroundColorAttributeName: UIColor.whiteColor} forState:UIControlStateNormal];
+        [self.resolutionControl setTitleTextAttributes:@{NSForegroundColorAttributeName: UIColor.whiteColor} forState:UIControlStateSelected];
+    }
+    [self.resolutionControl addTarget:self action:@selector(onResolutionChanged) forControlEvents:UIControlEventValueChanged];
+
     unsigned long long cacheBytes = s2_dir_size(s2_shader_cache_dir())
                                   + s2_dir_size([base stringByAppendingPathComponent:@"boot.log"])
                                   + s2_dir_size([base stringByAppendingPathComponent:@"perf.log"]);
@@ -1021,7 +1056,7 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
                                                bg:[UIColor colorWithRed:0.62 green:0.28 blue:0.22 alpha:1.0]
                                                fg:[UIColor whiteColor]
                                            action:@selector(onClearCacheTapped)];
-    [root addArrangedSubview:[self makeCard:L(@"IDIOMA E PREFERÊNCIAS", @"LANGUAGE AND PREFERENCES", @"IDIOMA Y PREFERENCIAS") content:@[self.langControl, perfRow, clearCacheBtn]]];
+    [root addArrangedSubview:[self makeCard:L(@"IDIOMA E PREFERÊNCIAS", @"LANGUAGE AND PREFERENCES", @"IDIOMA Y PREFERENCIAS") content:@[self.langControl, perfRow, fpsHudRow, resolutionLabel, self.resolutionControl, clearCacheBtn]]];
 
     // Card 2: Expansões com botão de excluir (aba Expansões)
     NSMutableArray<UIView *> *expViews = [NSMutableArray array];
@@ -1158,17 +1193,20 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 
     // Card 4: Créditos (aba Sobre)
     UILabel *credits = [[UILabel alloc] init];
-    credits.text = L(@"• Port iOS original: Wahadinho\n• Inspiração principal (port Android): phys-winner/pc_decomp_ts2\n• Melhorias, Launcher e Otimização: CodeByEl\n• ANGLE Metal (iOS): jm2/angle-ios",
-                     @"• Original iOS port: Wahadinho\n• Main inspiration (Android port): phys-winner/pc_decomp_ts2\n• Improvements, Launcher & Optimization: CodeByEl\n• ANGLE Metal (iOS): jm2/angle-ios",
-                     @"• Port iOS original: Wahadinho\n• Inspiración principal (port Android): phys-winner/pc_decomp_ts2\n• Mejoras, Launcher y Optimización: CodeByEl\n• ANGLE Metal (iOS): jm2/angle-ios");
+    credits.text = L(@"Port iOS/iPadOS: Wahadinho\nMelhorias e otimizações: CodeByEl\nProjeto original: phys-winner/pc_decomp_ts2 — recompilação estática, runtime Win32/D3D9, renderizador GLES, conversor ASTC e port Android que tornou o port iOS possível.\nANGLE para iOS: jm2/angle-ios — XCFrameworks com backend Metal.\nDesenvolvimento assistido por IA: apoio na adaptação Darwin/Mach-O, shaders GLES, CoreAudio e controles multitoque em UIKit.",
+                     @"iOS/iPadOS port: Wahadinho\nImprovements and optimizations: CodeByEl\nOriginal project: phys-winner/pc_decomp_ts2 — static recompilation, Win32/D3D9 runtime, GLES renderer, ASTC converter, and Android port that made the iOS port possible.\nANGLE for iOS: jm2/angle-ios — XCFrameworks with the Metal backend.\nAI-assisted development: assistance with Darwin/Mach-O adaptation, GLES shaders, CoreAudio, and UIKit multitouch controls.",
+                     @"Port iOS/iPadOS: Wahadinho\nMejoras y optimizaciones: CodeByEl\nProyecto original: phys-winner/pc_decomp_ts2 — recompilación estática, runtime Win32/D3D9, renderizador GLES, conversor ASTC y port Android que hizo posible el port iOS.\nANGLE para iOS: jm2/angle-ios — XCFrameworks con backend Metal.\nDesarrollo asistido por IA: apoyo con la adaptación Darwin/Mach-O, shaders GLES, CoreAudio y controles multitáctiles de UIKit.");
     credits.font = [UIFont systemFontOfSize:12];
     credits.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.80];
     credits.numberOfLines = 0;
     [root addArrangedSubview:[self makeCard:L(@"CRÉDITOS", @"CREDITS", @"CRÉDITOS") content:@[
         credits,
-        [self makeLinkBtn:@"↗ GitHub — Wahadinho (Port iOS)" urlString:S2_WAHADINHO_URL],
-        [self makeLinkBtn:@"↗ GitHub — CodeByEl (Launcher & Otimização)" urlString:S2_CODEBYEL_URL],
-        [self makeLinkBtn:@"↗ GitHub — pc_decomp_ts2 (Port Android)" urlString:S2_ANDROID_PORT_URL],
+        [self makeLinkBtn:@"↗ GitHub — Wahadinho (iOS/iPadOS port)" urlString:S2_WAHADINHO_URL],
+        [self makeLinkBtn:@"↗ GitHub — CodeByEl (PlumbobRev improvements)" urlString:S2_CODEBYEL_URL],
+        [self makeLinkBtn:@"↗ GitHub — phys-winner/pc_decomp_ts2 (original project)" urlString:S2_ANDROID_PORT_URL],
+        [self makeLinkBtn:@"↗ GitHub — jm2/angle-ios (ANGLE for iOS)" urlString:S2_ANGLE_IOS_URL],
+        [self makeLinkBtn:L(@"♡ Apoie Wahadinho no Ko-fi", @"♡ Support Wahadinho on Ko-fi", @"♡ Apoya a Wahadinho en Ko-fi") urlString:S2_WAHADINHO_KOFI_URL],
+        [self makeLinkBtn:L(@"♡ Apoie CodeByEl no Ko-fi", @"♡ Support CodeByEl on Ko-fi", @"♡ Apoya a CodeByEl en Ko-fi") urlString:S2_CODEBYEL_KOFI_URL],
     ]]];
 
     // Card 5: Licenças e Avisos Legais (aba Sobre)
@@ -1253,6 +1291,17 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     else [[NSFileManager defaultManager] removeItemAtPath:flag error:nil];
 }
 
+- (void)onFPSHudChanged {
+    NSString *flag = [s2_sims_base_dir() stringByAppendingPathComponent:@"fps_hud_enable"];
+    if (self.fpsHudSwitch.on) [@"" writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    else [[NSFileManager defaultManager] removeItemAtPath:flag error:nil];
+}
+
+- (void)onResolutionChanged {
+    [[NSUserDefaults standardUserDefaults] setInteger:self.resolutionControl.selectedSegmentIndex
+                                               forKey:@"S2RenderResolutionIndex"];
+}
+
 - (void)onClearCacheTapped {
     NSString *base = s2_sims_base_dir();
     NSString *shaders = s2_shader_cache_dir();
@@ -1315,11 +1364,6 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
         S2_REQUIRED_VERSION];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Guia de primeiro uso", @"First-time guide", @"Guía de primer uso")
         message:msg preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:L(@"Abrir GitHub do Wahadinho", @"Open Wahadinho's GitHub", @"Abrir GitHub de Wahadinho") style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull a) {
-        (void)a;
-        NSURL *u = [NSURL URLWithString:S2_WAHADINHO_URL];
-        if (u) [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
-    }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }

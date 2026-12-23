@@ -62,8 +62,14 @@ void void_android_window_ack(uint32_t serial) { pthread_mutex_lock(&g_win_lock);
 void void_android_screen_size(int *w, int *h) { if (w) *w = g_win_w; if (h) *h = g_win_h; }
 int void_android_display_size(int *w, int *h) { if (w) *w = g_win_w; if (h) *h = g_win_h; return 1; }
 static _Atomic uint64_t g_perf_frames = 0;
+static _Atomic uint64_t g_fps_hud_frames = 0;
+static _Atomic int g_fps_hud_enabled = 0;
 static double g_perf_peak_mb = 0.0;
-void void_android_frame_presented(void) { atomic_fetch_add_explicit(&g_perf_frames, 1, memory_order_relaxed); }
+void void_android_frame_presented(void) {
+    atomic_fetch_add_explicit(&g_perf_frames, 1, memory_order_relaxed);
+    if (atomic_load_explicit(&g_fps_hud_enabled, memory_order_relaxed))
+        atomic_fetch_add_explicit(&g_fps_hud_frames, 1, memory_order_relaxed);
+}
 
 static void start_perf_logger(NSString *baseSims) {
     NSString *perfPath = [baseSims stringByAppendingPathComponent:@"perf.log"];
@@ -91,24 +97,59 @@ static void start_perf_logger(NSString *baseSims) {
         int therm = (int)[NSProcessInfo processInfo].thermalState;
         fprintf(pf, "%llu,%.1f,%.1f,%.1f,%.1f,%d\n", (unsigned long long)sec, fps, ram_mb, g_perf_peak_mb, avail_mb, therm);
         fflush(pf);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            static UILabel *hud;
-            if (!hud) {
-                for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
-                    if (![sc isKindOfClass:UIWindowScene.class]) continue;
-                    UIWindow *w = ((UIWindowScene *)sc).windows.firstObject;
-                    if (!w) continue;
-                    hud = [[UILabel alloc] initWithFrame:CGRectMake(70, 8, 250, 22)];
-                    hud.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightBold];
-                    hud.textColor = UIColor.greenColor;
-                    hud.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];
-                    [w addSubview:hud];
-                    break;
-                }
-            }
-            [hud.superview bringSubviewToFront:hud];
-            hud.text = [NSString stringWithFormat:@" %.0f FPS  %.0f MB  %d/3", fps, ram_mb, therm];
-        });
+    });
+    dispatch_resume(timer);
+}
+
+static UIWindow *ios_active_window(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        for (UIWindow *window in windowScene.windows)
+            if (window.isKeyWindow) return window;
+        if (windowScene.windows.firstObject) return windowScene.windows.firstObject;
+    }
+    return nil;
+}
+
+static void start_fps_hud(NSString *baseSims) {
+    NSString *flag = [baseSims stringByAppendingPathComponent:@"fps_hud_enable"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:flag]) return;
+    atomic_store_explicit(&g_fps_hud_enabled, 1, memory_order_relaxed);
+    dispatch_queue_t queue = dispatch_get_main_queue();
+    static dispatch_source_t timer;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+                              NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{
+        uint64_t fps = atomic_exchange_explicit(&g_fps_hud_frames, 0, memory_order_relaxed);
+        UIWindow *window = ios_active_window();
+        if (!window) return;
+        static UILabel *hud;
+        if (!hud) {
+            hud = [[UILabel alloc] init];
+            hud.tag = 0x50324650;
+            hud.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightBold];
+            hud.textColor = UIColor.whiteColor;
+            hud.backgroundColor = [UIColor colorWithWhite:0 alpha:0.70];
+            hud.textAlignment = NSTextAlignmentCenter;
+            hud.layer.cornerRadius = 8;
+            hud.clipsToBounds = YES;
+            hud.userInteractionEnabled = NO;
+            [hud.widthAnchor constraintEqualToConstant:92].active = YES;
+            [hud.heightAnchor constraintEqualToConstant:28].active = YES;
+        }
+        if (hud.superview != window) {
+            [hud removeFromSuperview];
+            hud.translatesAutoresizingMaskIntoConstraints = NO;
+            [window addSubview:hud];
+            [NSLayoutConstraint activateConstraints:@[
+                [hud.topAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.topAnchor constant:8],
+                [hud.leadingAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.leadingAnchor constant:10],
+            ]];
+        }
+        hud.text = [NSString stringWithFormat:@"%.0f FPS", (double)fps];
+        [window bringSubviewToFront:hud];
     });
     dispatch_resume(timer);
 }
@@ -169,6 +210,7 @@ static void start_game_once(void) {
         [fm createDirectoryAtPath:shaderCache withIntermediateDirectories:YES attributes:nil error:nil];
         setenv("S2_PROGRAM_CACHE", "0", 1);
         s2_apply_pack_settings(baseSims);
+        start_fps_hud(baseSims);
 
         NSString *langFile = [dataPath stringByAppendingPathComponent:@"language.txt"];
         NSString *savedLang = [NSString stringWithContentsOfFile:langFile encoding:NSUTF8StringEncoding error:nil];

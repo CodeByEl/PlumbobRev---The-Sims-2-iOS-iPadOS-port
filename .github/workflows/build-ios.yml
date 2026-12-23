@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-latest
     timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
@@ -24,6 +24,9 @@ jobs:
 
       - name: ANGLE
         run: bash tools/fetch_angle_ios.sh
+
+      - name: Instalar pefile
+        run: python3 -m pip install --break-system-packages pefile
 
       - name: Converter o jogo para C
         run: python3 -X utf8 -B tools/lift_sims2.py

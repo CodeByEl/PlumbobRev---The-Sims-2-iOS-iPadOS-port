@@ -12,6 +12,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: PlumbobRev
+        run: python3 tools/plumbob_patch.py
       - name: Baixar dependencias
         shell: python3 {0}
         run: |

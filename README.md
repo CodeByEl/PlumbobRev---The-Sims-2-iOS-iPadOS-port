@@ -59,6 +59,21 @@ The port supports touch controls for gameplay and camera navigation. The camera 
 
 The in-game HUD also provides controls for wall visibility, object rotation, pause, and game speed. Exact gestures and available controls may vary with device and game context.
 
+A physical keyboard is forwarded to the game unchanged, so the game's own shortcuts apply. The launcher lists them under **Settings → Controls**; the camera keys are:
+
+| Keys | Action |
+| :--- | :--- |
+| `,` and `.` | Rotate the camera |
+| `+` and `-` | Zoom in and out (the mouse wheel and trackpad scroll do the same) |
+| `Ctrl` + right click, or the middle mouse button | Rotate and tilt the camera |
+| `Enter` | Focus the selected Sim |
+| `Tab` | Cameraman mode: `WASD` moves, `Q`/`E` lower and raise, `Tab` or `Esc` leaves |
+| `Space` | Switch to the next Sim in live mode |
+| `F5` | Game options |
+| `Ctrl+Shift+C` | Cheat console |
+
+Pause and speed stay on the in-game time buttons.
+
 ## Using the launcher
 
 1. Install an IPA built from this repository using a supported sideloading tool.

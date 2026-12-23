@@ -15,6 +15,8 @@
 Compared with the Wahadinho port at the shared base commit [`609fe1c`](https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS/commit/609fe1c854), this repository adds or improves:
 
 ### Added
+- **Launcher layout pass:** the Home tab carries a "Made by CodeByEl" signature; the expansions guide, the credits and the licenses now use section headings, wider line spacing and a slightly larger body font instead of one dense paragraph, and the pack names match that size.
+- **Real keyboard reference:** the Controls card is grouped by device (touch, mouse/trackpad) and by game context (camera, cameraman mode, live mode, buy/build, text and console), with the actual The Sims 2 shortcuts on key chips — `,`/`.` rotate, `+`/`-` zoom, `Tab` for cameraman mode, `Space` for the next Sim, `H`/`E`/`R`/`T`/`G`/`J` tools, `Ctrl+Z`/`Ctrl+Y`, `Ctrl+Shift+C` for the cheat console — plus a note that pause and speed stay on the in-game time buttons.
 - **One-ZIP game import:** the launcher now accepts a single ZIP of the game installation (`Base/`, `EP1..EP9/`, `SP1..SP8/`, optionally `EP9/TSBin`), validates the layout, writes `game.zip` and generates its `game.zmi` index on the device, and installs `Sims2EP9.exe`/`ijl15.dll` into `Sims2/runtime` when they are inside the archive. Stored entries keep their offsets (no repack); compressed entries are unpacked into the same file. Handles ZIP64 archives above 4 GiB, wrapper folders and root-level base games.
 - **Integrity check:** a launcher action re-validates the installed `game.zip`/`game.zmi` pair and lists the indexed packs.
 - **Native game launcher:** Added an iOS launcher with setup guidance, game-file import and validation, status and progress feedback, and controls to start the game.

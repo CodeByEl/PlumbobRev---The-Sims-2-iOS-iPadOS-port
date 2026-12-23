@@ -779,12 +779,107 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:[UIColor colorWithRed:0.55 green:0.82 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     b.titleLabel.numberOfLines = 0;
     b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     b.accessibilityHint = urlStr;
     [b addTarget:self action:@selector(onOpenLink:) forControlEvents:UIControlEventTouchUpInside];
     return b;
+}
+
+/* Body text with paragraph spacing: the cards used to pack paragraphs into one tight label. */
+- (UILabel *)makeBodyLabel:(NSString *)text size:(CGFloat)size weight:(UIFontWeight)weight
+                     color:(UIColor *)color lineSpacing:(CGFloat)lineSpacing
+                 alignment:(NSTextAlignment)alignment {
+    UILabel *l = [[UILabel alloc] init];
+    NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+    para.lineSpacing = lineSpacing;
+    para.alignment = alignment;
+    l.attributedText = [[NSAttributedString alloc] initWithString:(text ?: @"")
+                                                      attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:size weight:weight],
+                                                                   NSForegroundColorAttributeName: color,
+                                                                   NSParagraphStyleAttributeName: para}];
+    l.numberOfLines = 0;
+    return l;
+}
+
+- (UILabel *)makeCaption:(NSString *)text {
+    return [self makeBodyLabel:text.uppercaseString size:12 weight:UIFontWeightSemibold
+                         color:[UIColor colorWithRed:0.62 green:0.78 blue:1.0 alpha:1.0]
+                   lineSpacing:0 alignment:NSTextAlignmentNatural];
+}
+
+- (UIView *)makeSection:(NSString *)title body:(NSString *)body {
+    UIStackView *section = [[UIStackView alloc] init];
+    section.axis = UILayoutConstraintAxisVertical;
+    section.spacing = 6;
+    [section addArrangedSubview:[self makeCaption:title]];
+    if (body.length > 0)
+        [section addArrangedSubview:[self makeBodyLabel:body size:15 weight:UIFontWeightRegular
+                                                  color:[[UIColor whiteColor] colorWithAlphaComponent:0.92]
+                                            lineSpacing:4 alignment:NSTextAlignmentNatural]];
+    return section;
+}
+
+- (UIView *)makeBoxed:(UIView *)content {
+    UIView *box = [[UIView alloc] init];
+    box.translatesAutoresizingMaskIntoConstraints = NO;
+    box.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.08];
+    box.layer.cornerRadius = 10;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [box addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.topAnchor constraintEqualToAnchor:box.topAnchor constant:10],
+        [content.bottomAnchor constraintEqualToAnchor:box.bottomAnchor constant:-10],
+        [content.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:12],
+        [content.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-12],
+    ]];
+    return box;
+}
+
+- (void)addGroupHeader:(NSString *)title to:(UIStackView *)stack {
+    UIView *last = stack.arrangedSubviews.lastObject;
+    if (last) [stack setCustomSpacing:20 afterView:last];
+    [stack addArrangedSubview:[self makeCaption:title]];
+}
+
+- (void)addKeyRow:(NSString *)keys action:(NSString *)action to:(UIStackView *)stack {
+    [stack addArrangedSubview:[self makeKeyRow:keys action:action]];
+}
+
+- (UIView *)makeKeyRow:(NSString *)keys action:(NSString *)action {
+    UIView *chip = [[UIView alloc] init];
+    chip.translatesAutoresizingMaskIntoConstraints = NO;
+    chip.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.16];
+    chip.layer.cornerRadius = 7;
+    UILabel *k = [[UILabel alloc] init];
+    k.text = keys;
+    k.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightSemibold];
+    k.textColor = [UIColor whiteColor];
+    k.adjustsFontSizeToFitWidth = YES;
+    k.minimumScaleFactor = 0.72;
+    k.translatesAutoresizingMaskIntoConstraints = NO;
+    [chip addSubview:k];
+    [NSLayoutConstraint activateConstraints:@[
+        [k.topAnchor constraintEqualToAnchor:chip.topAnchor constant:3],
+        [k.bottomAnchor constraintEqualToAnchor:chip.bottomAnchor constant:-3],
+        [k.leadingAnchor constraintEqualToAnchor:chip.leadingAnchor constant:8],
+        [k.trailingAnchor constraintEqualToAnchor:chip.trailingAnchor constant:-8],
+    ]];
+    [chip setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [chip setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh forAxis:UILayoutConstraintAxisHorizontal];
+    UILabel *a = [self makeBodyLabel:action size:15 weight:UIFontWeightRegular
+                               color:[[UIColor whiteColor] colorWithAlphaComponent:0.92]
+                         lineSpacing:2 alignment:NSTextAlignmentNatural];
+    [a setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [a setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *row = [[UIStackView alloc] init];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 10;
+    [row addArrangedSubview:chip];
+    [row addArrangedSubview:a];
+    return row;
 }
 
 - (UIButton *)makeIconBtn:(NSString *)symbol fallback:(NSString *)fallback tint:(UIColor *)tint identifier:(NSString *)ident action:(SEL)action {
@@ -1235,6 +1330,12 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
 
     [root addArrangedSubview:top];
     [root addArrangedSubview:titleLbl];
+    UILabel *projLbl = [[UILabel alloc] init];
+    projLbl.text = @"PlumbobRev";
+    projLbl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+    projLbl.textColor = UIColor.systemGreenColor;
+    projLbl.textAlignment = NSTextAlignmentCenter;
+    [root addArrangedSubview:projLbl];
     [root addArrangedSubview:subLbl];
 
     // PLAY button
@@ -1382,7 +1483,7 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
 
         UILabel *lbl = [[UILabel alloc] init];
         lbl.text = [NSString stringWithFormat:@"%@ — %@", code, name];
-        lbl.font = [UIFont systemFontOfSize:13];
+        lbl.font = [UIFont systemFontOfSize:15];
         lbl.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.88];
         lbl.numberOfLines = 0;
         [lbl setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
@@ -1424,10 +1525,30 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     expNote.text = L(@"EP9 é obrigatório para iniciar o jogo. A lixeira remove expansões instaladas como pasta solta (as que estão dentro do game.zip podem ser desativadas pelo botão). Lista salva em Sims2/disabled_packs.txt.",
                      @"EP9 is required to start the game. Trash removes loose expansion folders (packs inside game.zip can be toggled off). Saved to Sims2/disabled_packs.txt.",
                      @"EP9 es obligatorio. La papelera elimina expansiones sueltas (las de game.zip se desactivan con el interruptor). Guardado en Sims2/disabled_packs.txt.");
-    expNote.font = [UIFont systemFontOfSize:11];
-    expNote.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.55];
+    expNote.font = [UIFont systemFontOfSize:13];
+    expNote.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.62];
     expNote.numberOfLines = 0;
     [expViews addObject:expNote];
+    // Ajuda de expansoes
+    UIStackView *packHelp = [[UIStackView alloc] init];
+    packHelp.axis = UILayoutConstraintAxisVertical;
+    packHelp.spacing = 14;
+    [packHelp addArrangedSubview:[self makeSection:L(@"Como instalar", @"How to install", @"Cómo instalar")
+        body:L(@"1. No app Arquivos, coloque a pasta TSData dentro de uma pasta com o código da expansão (ex.: EP1).\n2. Segure a pasta EP1 e toque em Comprimir.\n3. Toque em “Importar expansão (.zip)” e escolha o arquivo.",
+               @"1. In the Files app, put the TSData folder inside a folder named with the pack code (e.g. EP1).\n2. Long-press the EP1 folder and tap Compress.\n3. Tap “Import expansion (.zip)” and pick the file.",
+               @"1. En la app Archivos, pon la carpeta TSData dentro de una carpeta con el código de la expansión (ej.: EP1).\n2. Mantén pulsada la carpeta EP1 y toca Comprimir.\n3. Toca “Importar expansión (.zip)” y elige el archivo.")]];
+    UILabel *packTree = [[UILabel alloc] init];
+    packTree.text = @"EP1.zip\n └ EP1\n    └ TSData";
+    packTree.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightMedium];
+    packTree.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.92];
+    packTree.numberOfLines = 0;
+    [packHelp addArrangedSubview:[self makeCaption:L(@"O ZIP deve ficar assim", @"The ZIP must look like this", @"El ZIP debe quedar así")]];
+    [packHelp addArrangedSubview:[self makeBoxed:packTree]];
+    [packHelp addArrangedSubview:[self makeSection:L(@"Observações", @"Notes", @"Notas")
+        body:L(@"• Códigos aceitos: EP1 a EP8, SP1, SP2 e SP4 a SP8.\n• Várias de uma vez: selecione as pastas juntas e comprima.\n• Use .zip (não .rar), sem outro zip dentro.\n• Se o arquivo tiver ícone de nuvem, baixe antes.\n• Use os arquivos da sua própria cópia do jogo.",
+               @"• Accepted codes: EP1 to EP8, SP1, SP2 and SP4 to SP8.\n• Several at once: select the folders together and compress.\n• Use .zip (not .rar), with no zip inside.\n• If the file shows a cloud icon, download it first.\n• Use files from your own copy of the game.",
+               @"• Códigos aceptados: EP1 a EP8, SP1, SP2 y SP4 a SP8.\n• Varias a la vez: selecciona las carpetas juntas y comprime.\n• Usa .zip (no .rar), sin otro zip dentro.\n• Si el archivo muestra una nube, descárgalo antes.\n• Usa los archivos de tu propia copia del juego.")]];
+    [expViews insertObject:packHelp atIndex:0];
     [root addArrangedSubview:[self makeCard:L(@"EXPANSÕES E COLEÇÕES", @"EXPANSIONS AND STUFF PACKS", @"EXPANSIONES Y ACCESORIOS") content:expViews]];
 
     // Card 3: Perfis e backups de saves
@@ -1554,15 +1675,37 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     [root addArrangedSubview:[self makeCard:@"BACKUP & SAVES" content:saveViews]];
 
     // Card 4: Créditos (aba Sobre)
-    UILabel *credits = [[UILabel alloc] init];
-    credits.text = L(@"Port iOS/iPadOS: Wahadinho\nMelhorias e otimizações: CodeByEl\nProjeto original: phys-winner/pc_decomp_ts2 — recompilação estática, runtime Win32/D3D9, renderizador GLES, conversor ASTC e port Android que tornou o port iOS possível.\nANGLE para iOS: jm2/angle-ios — XCFrameworks com backend Metal.\nDesenvolvimento assistido por IA: apoio na adaptação Darwin/Mach-O, shaders GLES, CoreAudio e controles multitoque em UIKit.",
-                     @"iOS/iPadOS port: Wahadinho\nImprovements and optimizations: CodeByEl\nOriginal project: phys-winner/pc_decomp_ts2 — static recompilation, Win32/D3D9 runtime, GLES renderer, ASTC converter, and Android port that made the iOS port possible.\nANGLE for iOS: jm2/angle-ios — XCFrameworks with the Metal backend.\nAI-assisted development: assistance with Darwin/Mach-O adaptation, GLES shaders, CoreAudio, and UIKit multitouch controls.",
-                     @"Port iOS/iPadOS: Wahadinho\nMejoras y optimizaciones: CodeByEl\nProyecto original: phys-winner/pc_decomp_ts2 — recompilación estática, runtime Win32/D3D9, renderizador GLES, conversor ASTC y port Android que hizo posible el port iOS.\nANGLE para iOS: jm2/angle-ios — XCFrameworks con backend Metal.\nDesarrollo asistido por IA: apoyo con la adaptación Darwin/Mach-O, shaders GLES, CoreAudio y controles multitáctiles de UIKit.");
-    credits.font = [UIFont systemFontOfSize:12];
-    credits.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.80];
-    credits.numberOfLines = 0;
+    NSArray<NSArray<NSString *> *> *creditItems = @[
+        @[L(@"Port iOS/iPadOS", @"iOS/iPadOS port", @"Port iOS/iPadOS"), @"Wahadinho"],
+        @[L(@"Melhorias e otimizações", @"Improvements and optimizations", @"Mejoras y optimizaciones"), @"CodeByEl"],
+        @[L(@"Projeto original", @"Original project", @"Proyecto original"),
+          L(@"phys-winner/pc_decomp_ts2 — recompilação estática, runtime Win32/D3D9, renderizador GLES, conversor ASTC e port Android que tornou o port iOS possível.",
+            @"phys-winner/pc_decomp_ts2 — static recompilation, Win32/D3D9 runtime, GLES renderer, ASTC converter, and the Android port that made the iOS port possible.",
+            @"phys-winner/pc_decomp_ts2 — recompilación estática, runtime Win32/D3D9, renderizador GLES, conversor ASTC y el port Android que hizo posible el port iOS.")],
+        @[@"ANGLE",
+          L(@"jm2/angle-ios — XCFrameworks com backend Metal.",
+            @"jm2/angle-ios — XCFrameworks with the Metal backend.",
+            @"jm2/angle-ios — XCFrameworks con backend Metal.")],
+        @[L(@"Desenvolvimento assistido por IA", @"AI-assisted development", @"Desarrollo asistido por IA"),
+          L(@"Apoio na adaptação Darwin/Mach-O, shaders GLES, CoreAudio e controles multitoque em UIKit.",
+            @"Assistance with the Darwin/Mach-O adaptation, GLES shaders, CoreAudio, and UIKit multitouch controls.",
+            @"Apoyo en la adaptación Darwin/Mach-O, shaders GLES, CoreAudio y controles multitáctiles de UIKit.")],
+    ];
+    UIStackView *creditStack = [[UIStackView alloc] init];
+    creditStack.axis = UILayoutConstraintAxisVertical;
+    creditStack.spacing = 14;
+    for (NSArray<NSString *> *item in creditItems) {
+        UIStackView *entry = [[UIStackView alloc] init];
+        entry.axis = UILayoutConstraintAxisVertical;
+        entry.spacing = 4;
+        [entry addArrangedSubview:[self makeCaption:item[0]]];
+        [entry addArrangedSubview:[self makeBodyLabel:item[1] size:15 weight:UIFontWeightRegular
+                                                color:[[UIColor whiteColor] colorWithAlphaComponent:0.92]
+                                          lineSpacing:3 alignment:NSTextAlignmentNatural]];
+        [creditStack addArrangedSubview:entry];
+    }
     [root addArrangedSubview:[self makeCard:L(@"CRÉDITOS", @"CREDITS", @"CRÉDITOS") content:@[
-        credits,
+        creditStack,
         [self makeLinkBtn:@"↗ GitHub — Wahadinho (iOS/iPadOS port)" urlString:S2_WAHADINHO_URL],
         [self makeLinkBtn:@"↗ GitHub — CodeByEl (PlumbobRev improvements)" urlString:S2_CODEBYEL_URL],
         [self makeLinkBtn:@"↗ GitHub — phys-winner/pc_decomp_ts2 (original project)" urlString:S2_ANDROID_PORT_URL],
@@ -1576,8 +1719,8 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     licInfo.text = L(@"Este projeto distribui apenas o código do launcher/port sob licença open-source. Nenhum arquivo protegido do jogo está incluído.\n\nThe Sims 2 é marca registrada da Electronic Arts Inc.",
                      @"This project distributes only the launcher/port source code under an open-source license. No copyrighted game files are included.\n\nThe Sims 2 is a trademark of Electronic Arts Inc.",
                      @"Este proyecto distribuye únicamente el código del launcher/port bajo licencia de código abierto. No se incluyen archivos del juego.\n\nThe Sims 2 es una marca registrada de Electronic Arts Inc.");
-    licInfo.font = [UIFont systemFontOfSize:12];
-    licInfo.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.80];
+    licInfo.font = [UIFont systemFontOfSize:14];
+    licInfo.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.85];
     licInfo.numberOfLines = 0;
 
     UIButton *btnLicense = [self makeActionBtn:L(@"Ver LICENSE", @"View LICENSE", @"Ver LICENSE")
@@ -1604,9 +1747,79 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
         dispatch_async(dispatch_get_main_queue(), ^{ sizeLbl.text = report; });
     });
 
+    // Card 7: Controles (aba Ajustes)
+    UIStackView *ctrlStack = [[UIStackView alloc] init];
+    ctrlStack.axis = UILayoutConstraintAxisVertical;
+    ctrlStack.spacing = 8;
+
+    [self addGroupHeader:L(@"Toque", @"Touch", @"Táctil") to:ctrlStack];
+    [self addKeyRow:L(@"1 toque", @"1 tap", @"1 toque") action:L(@"Clicar", @"Click", @"Clic") to:ctrlStack];
+    [self addKeyRow:L(@"Arrastar", @"Drag", @"Arrastrar") action:L(@"Mover a câmera", @"Move the camera", @"Mover la cámara") to:ctrlStack];
+    [self addKeyRow:L(@"Segurar e arrastar", @"Hold and drag", @"Mantener y arrastrar") action:L(@"Usar ferramentas", @"Use tools", @"Usar herramientas") to:ctrlStack];
+    [self addKeyRow:L(@"2 dedos arrastando", @"2-finger drag", @"2 dedos arrastrando") action:L(@"Mover a câmera", @"Move the camera", @"Mover la cámara") to:ctrlStack];
+    [self addKeyRow:L(@"Pinça", @"Pinch", @"Pellizcar") action:L(@"Zoom", @"Zoom", @"Zoom") to:ctrlStack];
+    [self addKeyRow:L(@"Girar com 2 dedos", @"2-finger twist", @"Girar con 2 dedos") action:L(@"Girar a câmera", @"Rotate the camera", @"Girar la cámara") to:ctrlStack];
+    [self addKeyRow:L(@"Toque rápido, 2 dedos", @"2-finger quick tap", @"Toque rápido, 2 dedos") action:L(@"Clique direito", @"Right click", @"Clic derecho") to:ctrlStack];
+    [self addKeyRow:L(@"3 dedos", @"3 fingers", @"3 dedos") action:L(@"Girar ou inclinar a câmera", @"Rotate or tilt the camera", @"Girar o inclinar la cámara") to:ctrlStack];
+
+    [self addGroupHeader:L(@"Mouse e trackpad", @"Mouse and trackpad", @"Ratón y trackpad") to:ctrlStack];
+    [self addKeyRow:L(@"Clique esquerdo", @"Left click", @"Clic izquierdo") action:L(@"Selecionar e interagir", @"Select and interact", @"Seleccionar e interactuar") to:ctrlStack];
+    [self addKeyRow:L(@"Clique direito", @"Right click", @"Clic derecho") action:L(@"Abrir o menu de contexto", @"Open the context menu", @"Abrir el menú contextual") to:ctrlStack];
+    [self addKeyRow:L(@"Botão do meio", @"Middle button", @"Botón central") action:L(@"Girar e inclinar a câmera", @"Rotate and tilt the camera", @"Girar e inclinar la cámara") to:ctrlStack];
+    [self addKeyRow:L(@"Rolagem / 2 dedos", @"Scroll / 2 fingers", @"Desplazar / 2 dedos") action:L(@"Zoom", @"Zoom", @"Zoom") to:ctrlStack];
+
+    [self addGroupHeader:L(@"Teclado — câmera", @"Keyboard — camera", @"Teclado — cámara") to:ctrlStack];
+    [self addKeyRow:@", ." action:L(@"Girar a câmera", @"Rotate the camera", @"Girar la cámara") to:ctrlStack];
+    [self addKeyRow:@"+ / −" action:L(@"Zoom (aproximar e afastar)", @"Zoom in and out", @"Zoom (acercar y alejar)") to:ctrlStack];
+    [self addKeyRow:@"Ctrl + clique" action:L(@"Girar e inclinar a câmera", @"Rotate and tilt the camera", @"Girar e inclinar la cámara") to:ctrlStack];
+    [self addKeyRow:@"Enter" action:L(@"Centralizar no Sim selecionado", @"Focus the selected Sim", @"Centrar en el Sim seleccionado") to:ctrlStack];
+
+    [self addGroupHeader:L(@"Teclado — modo cinegrafista", @"Keyboard — cameraman mode", @"Teclado — modo cámara") to:ctrlStack];
+    [self addKeyRow:@"Tab" action:L(@"Entrar ou sair do modo cinegrafista", @"Enter or leave cameraman mode", @"Entrar o salir del modo cámara") to:ctrlStack];
+    [self addKeyRow:@"W A S D" action:L(@"Mover a câmera", @"Move the camera", @"Mover la cámara") to:ctrlStack];
+    [self addKeyRow:@"Q / E" action:L(@"Descer e subir a câmera", @"Lower and raise the camera", @"Bajar y subir la cámara") to:ctrlStack];
+
+    [self addGroupHeader:L(@"Teclado — vida", @"Keyboard — live mode", @"Teclado — vida") to:ctrlStack];
+    [self addKeyRow:L(@"Espaço", @"Space", @"Espacio") action:L(@"Passar para o próximo Sim", @"Switch to the next Sim", @"Pasar al siguiente Sim") to:ctrlStack];
+    [self addKeyRow:@"F5" action:L(@"Abrir as opções do jogo", @"Open the game options", @"Abrir las opciones del juego") to:ctrlStack];
+    [self addKeyRow:@"Esc" action:L(@"Fechar menus e cancelar", @"Close menus and cancel", @"Cerrar menús y cancelar") to:ctrlStack];
+
+    [self addGroupHeader:L(@"Teclado — comprar e construir", @"Keyboard — buy and build", @"Teclado — comprar y construir") to:ctrlStack];
+    [self addKeyRow:@"H" action:L(@"Ferramenta mão", @"Hand tool", @"Herramienta mano") to:ctrlStack];
+    [self addKeyRow:@"E" action:L(@"Conta-gotas", @"Eyedropper", @"Cuentagotas") to:ctrlStack];
+    [self addKeyRow:@"R" action:L(@"Design / recolorir", @"Design / recolour", @"Diseño / recolorear") to:ctrlStack];
+    [self addKeyRow:@"T" action:L(@"Vista de cima", @"Top-down view", @"Vista superior") to:ctrlStack];
+    [self addKeyRow:@"G" action:L(@"Ângulo de 45°", @"45 degree angle", @"Ángulo de 45°") to:ctrlStack];
+    [self addKeyRow:@"J" action:L(@"Marreta (Pets)", @"Sledgehammer (Pets)", @"Mazo (Mascotas)") to:ctrlStack];
+    [self addKeyRow:@"< >" action:L(@"Girar o objeto em 45°", @"Rotate the object 45°", @"Girar el objeto 45°") to:ctrlStack];
+    [self addKeyRow:@"Ctrl+Z / Ctrl+Y" action:L(@"Desfazer e refazer", @"Undo and redo", @"Deshacer y rehacer") to:ctrlStack];
+    [self addKeyRow:@"Shift / Ctrl" action:L(@"Pintar a parede toda e remover", @"Paint the whole wall and remove", @"Pintar toda la pared y quitar") to:ctrlStack];
+
+    [self addGroupHeader:L(@"Teclado — texto e console", @"Keyboard — text and console", @"Teclado — texto y consola") to:ctrlStack];
+    [self addKeyRow:@"A–Z 0–9" action:L(@"Digitar nas caixas de texto", @"Type in text fields", @"Escribir en los campos de texto") to:ctrlStack];
+    [self addKeyRow:@"Enter" action:L(@"Confirmar", @"Confirm", @"Confirmar") to:ctrlStack];
+    [self addKeyRow:@"Backspace" action:L(@"Apagar texto", @"Delete text", @"Borrar texto") to:ctrlStack];
+    [self addKeyRow:@"Ctrl+Shift+C" action:L(@"Abrir o console de cheats", @"Open the cheat console", @"Abrir la consola de trucos") to:ctrlStack];
+
+    UILabel *ctrlNote = [self makeBodyLabel:
+        L(@"Atalhos padrão do The Sims 2: o teclado físico é enviado direto para o jogo. Pausa e velocidade continuam nos botões de tempo da tela do jogo.",
+          @"Default The Sims 2 shortcuts: a physical keyboard is forwarded straight to the game. Pause and speed stay on the in-game time buttons.",
+          @"Atajos estándar de The Sims 2: el teclado físico se envía directo al juego. La pausa y la velocidad siguen en los botones de tiempo del juego.")
+        size:13 weight:UIFontWeightRegular color:[[UIColor whiteColor] colorWithAlphaComponent:0.62]
+        lineSpacing:3 alignment:NSTextAlignmentNatural];
+    [ctrlStack setCustomSpacing:20 afterView:ctrlStack.arrangedSubviews.lastObject];
+    [ctrlStack addArrangedSubview:ctrlNote];
+    [root addArrangedSubview:[self makeCard:L(@"CONTROLES", @"CONTROLS", @"CONTROLES") content:@[ctrlStack]]];
+
+    // Card 8: assinatura (aba Início)
+    UILabel *madeBy = [self makeBodyLabel:@"Made by CodeByEl" size:14 weight:UIFontWeightSemibold
+                                    color:[[UIColor whiteColor] colorWithAlphaComponent:0.72]
+                              lineSpacing:0 alignment:NSTextAlignmentCenter];
+    [root addArrangedSubview:[self makeCard:@"" content:@[madeBy]]];
+
     NSMutableArray<UIView *> *cards = [NSMutableArray array];
     for (UIView *v in root.arrangedSubviews) if ([v.subviews.firstObject isKindOfClass:UIVisualEffectView.class]) [cards addObject:v];
-    self.cards = cards; // ordem: 0=arquivos, 1=ajustes, 2=expansões, 3=backups, 4=créditos, 5=licenças, 6=tamanho
+    self.cards = cards; // ordem: 0=arquivos, 1=ajustes, 2=expansões, 3=backups, 4=créditos, 5=licenças, 6=tamanho, 7=controles, 8=assinatura
     UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[
         L(@"Início", @"Home", @"Inicio"),
         L(@"Expansões", @"Expansions", @"Expansiones"),
@@ -1624,9 +1837,9 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
 
 - (void)onTab:(UISegmentedControl *)tabs {
     self.tab = tabs.selectedSegmentIndex;
-    // ordem de self.cards: arquivos, ajustes, expansões, backups, créditos, licenças, tamanho
-    const NSInteger page[] = {0, 2, 1, 3, 5, 5, 4};
-    for (NSUInteger i = 0; i < self.cards.count && i < 7; i++) {
+    // ordem de self.cards: arquivos, ajustes, expansões, backups, créditos, licenças, tamanho, controles, assinatura
+    const NSInteger page[] = {0, 2, 1, 3, 5, 5, 4, 2, 0};
+    for (NSUInteger i = 0; i < self.cards.count && i < 9; i++) {
         self.cards[i].hidden = (page[i] != self.tab);
     }
 }

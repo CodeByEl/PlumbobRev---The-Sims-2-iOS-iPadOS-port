@@ -2,7 +2,9 @@
 
 **PlumbobRev** is an independently maintained, enhanced iOS/iPadOS port of **The Sims 2: Legacy Collection**. It builds on the iOS port by [Wahadinho](https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS), which in turn builds on the static recompilation work in [phys-winner/pc_decomp_ts2](https://github.com/phys-winner/pc_decomp_ts2).
 
-PlumbobRev adds a native game launcher, on-device file and save management, refined iPad controls, and performance diagnostics. See [CHANGELOG.md](CHANGELOG.md) for the enhancements made in this project compared with its shared starting point.
+PlumbobRev adds a native game launcher, on-device file and save management, named save profiles, refined iPad controls, and performance diagnostics. See [CHANGELOG.md](CHANGELOG.md) for the enhancements made in this project compared with its shared starting point.
+
+[**View the PlumbobRev repository**](https://github.com/CodeByEl/PlumbobRev) · [**Support development on Ko-fi**](https://ko-fi.com/codebyel)
 
 > **Legal notice:** This repository does not include copyrighted game assets, textures, executables, or EA binaries. You must supply files from your own legal copy of **The Sims 2: Legacy Collection**, Steam build `18015495` (April 10, 2025).
 
@@ -18,7 +20,7 @@ PlumbobRev adds a native game launcher, on-device file and save management, refi
 - **Game file management:** Imports the required game archives and executable files into the expected locations.
 - **Expansion management:** Imports and removes supported expansion and stuff packs, with extraction progress and free-space checks.
 - **Save management:** Creates, shares, restores, and removes backups of user data.
-- **Save profiles:** Create named profiles with either empty saves or a copy of the active profile, then switch between them without overwriting existing saves. Existing saves stay in the default profile.
+- **Save profiles:** Create named profiles with either empty saves or a copy of the active profile, then switch between them without overwriting existing saves. Existing saves stay in the default profile; backups and restores use the selected profile.
 - **Touch and pointer refinements:** Improves game-view input handling for touch, physical keyboards, trackpads, and mouse pointers.
 - **Placement controls:** On-screen controls for adjusting placement height, rotating, confirming, and cancelling.
 - **Performance diagnostics:** An optional live FPS counter in the game's upper-left corner, plus optional FPS, memory, and thermal reporting in `perf.log`.
@@ -88,7 +90,7 @@ Builds require macOS and Xcode with the iOS SDK. The source build also requires 
 
 ### Improvements and optimizations
 
-[CodeByEl](https://github.com/CodeByEl) developed the PlumbobRev improvements and optimizations. See [CHANGELOG.md](CHANGELOG.md) for details.
+[CodeByEl](https://github.com/CodeByEl) develops [PlumbobRev](https://github.com/CodeByEl/PlumbobRev) and its improvements and optimizations. See [CHANGELOG.md](CHANGELOG.md) for details.
 
 ### Original project
 
@@ -104,6 +106,6 @@ AI-assisted development was used in work on the iOS port, including Darwin/Mach-
 
 ### Support development
 
-Support the iOS port author, Wahadinho, at [ko-fi.com/wahadinho](https://ko-fi.com/wahadinho), or support PlumbobRev improvements by CodeByEl at [ko-fi.com/codebyel](https://ko-fi.com/codebyel).
+Support PlumbobRev's development by [CodeByEl on Ko-fi](https://ko-fi.com/codebyel). You can also support the original iOS port author, [Wahadinho on Ko-fi](https://ko-fi.com/wahadinho).
 
 PlumbobRev is an unofficial community project and is not affiliated with or endorsed by Electronic Arts. You must own the original game and provide your own game files. For implementation details, see [IOS_FIXES.md](IOS_FIXES.md); for the project history, see [CHANGELOG.md](CHANGELOG.md).

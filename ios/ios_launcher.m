@@ -412,21 +412,117 @@ static NSString *s2_case_insensitive_child(NSString *directory, NSString *name) 
     return nil;
 }
 
-static BOOL s2_pack_has_core_resources(NSString *root, NSString *code) {
-    NSString *pack = [root stringByAppendingPathComponent:code];
-    NSString *tsdata = s2_case_insensitive_child(pack, @"TSData");
-    NSString *res = tsdata ? s2_case_insensitive_child(tsdata, @"Res") : nil;
-    NSString *objects = res ? s2_case_insensitive_child(res, @"Objects.package") : nil;
-    BOOL isDirectory = NO;
-    if (!objects || ![[NSFileManager defaultManager] fileExistsAtPath:objects isDirectory:&isDirectory] || isDirectory)
-        return NO;
-    FILE *file = fopen(objects.fileSystemRepresentation, "rb");
+static BOOL s2_file_is_dbpf(NSString *path) {
+    FILE *file = fopen(path.fileSystemRepresentation, "rb");
     if (!file) return NO;
     char signature[4];
     BOOL valid = fread(signature, 1, sizeof signature, file) == sizeof signature &&
                  memcmp(signature, "DBPF", sizeof signature) == 0;
     fclose(file);
     return valid;
+}
+
+// O jogo procura <EPx>/TSData/Res/Objects.package. Algumas edições e alguns rips guardam o pacote
+// em outra subpasta de TSData, então o layout clássico é o caminho rápido e qualquer .package
+// DBPF sob <EPx>/TSData serve de confirmação.
+static BOOL s2_pack_has_core_resources(NSString *root, NSString *code) {
+    NSString *pack = [root stringByAppendingPathComponent:code];
+    NSString *tsdata = s2_case_insensitive_child(pack, @"TSData");
+    if (!tsdata) return NO;
+
+    NSString *res = s2_case_insensitive_child(tsdata, @"Res");
+    NSString *objects = res ? s2_case_insensitive_child(res, @"Objects.package") : nil;
+    if (objects && s2_file_is_dbpf(objects)) return YES;
+
+    NSDirectoryEnumerator<NSString *> *walker = [[NSFileManager defaultManager] enumeratorAtPath:tsdata];
+    NSUInteger inspected = 0;
+    for (NSString *relative in walker) {
+        if (![relative.pathExtension.lowercaseString isEqualToString:@"package"]) continue;
+        if (s2_file_is_dbpf([tsdata stringByAppendingPathComponent:relative])) return YES;
+        if (++inspected >= 64) break;
+    }
+    return NO;
+}
+
+// Zip feito da pasta de fora deixa <EPx>/<EPx>/TSData; promove o conteúdo quando há
+// uma única pasta intermediária que já contém TSData.
+static void s2_flatten_single_wrapper(NSString *packDir) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (s2_case_insensitive_child(packDir, @"TSData")) return;
+    NSMutableArray<NSString *> *kids = [NSMutableArray array];
+    for (NSString *kid in [fm contentsOfDirectoryAtPath:packDir error:nil])
+        if (![kid isEqualToString:@".DS_Store"] && ![kid isEqualToString:@"__MACOSX"]) [kids addObject:kid];
+    if (kids.count != 1) return;
+    NSString *only = [packDir stringByAppendingPathComponent:kids[0]];
+    BOOL isDirectory = NO;
+    if (![fm fileExistsAtPath:only isDirectory:&isDirectory] || !isDirectory) return;
+    if (!s2_case_insensitive_child(only, @"TSData")) return;
+    for (NSString *item in [fm contentsOfDirectoryAtPath:only error:nil])
+        [fm moveItemAtPath:[only stringByAppendingPathComponent:item]
+                    toPath:[packDir stringByAppendingPathComponent:item] error:nil];
+    [fm removeItemAtPath:only error:nil];
+}
+
+// Amostra do que veio no zip: a mensagem de erro passa a dizer o que faltou.
+static NSString *s2_pack_layout_hint(NSString *packDir) {
+    NSMutableArray<NSString *> *sample = [NSMutableArray array];
+    NSUInteger files = 0;
+    for (NSString *relative in [[NSFileManager defaultManager] enumeratorAtPath:packDir]) {
+        ++files;
+        if (sample.count < 3) [sample addObject:relative];
+        if (files >= 4000) break;
+    }
+    if (files == 0) return @"pasta vazia";
+    return [NSString stringWithFormat:@"%lu arquivos, ex.: %@", (unsigned long)files,
+            [sample componentsJoinedByString:@", "]];
+}
+
+typedef NS_ENUM(NSInteger, S2PackStageResult) {
+    S2PackStageOK = 0,
+    S2PackStageNoSpace,
+    S2PackStageBadZip,
+    S2PackStageNoPack,
+    S2PackStageWeakContent,
+};
+
+// Extrai um ZIP de expansão para stage e devolve o código do pack encontrado.
+// Aceita o layout pedido (EP7.zip → EP7/TSData/…) e também o ZIP feito da pasta de dentro
+// (TSData na raiz), usando o nome do arquivo como código nesse caso.
+static S2PackStageResult s2_stage_pack_archive(NSString *zipPath, NSString *stage, NSString *fallbackCode,
+                                               NSInteger *extracted, NSString **codeOut, NSString **detailOut,
+                                               void (^progress)(float frac, NSString *label)) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSInteger n = s2_unzip_to_dir(zipPath, stage, YES, progress);
+    if (n == -2) return S2PackStageNoSpace;
+    if (n < 0) return S2PackStageBadZip;
+    *extracted = n;
+
+    NSString *code = nil;
+    for (NSString *child in [fm contentsOfDirectoryAtPath:stage error:nil]) {
+        NSString *candidate = child.uppercaseString;
+        if (!s2_is_pack(candidate)) continue;
+        s2_flatten_single_wrapper([stage stringByAppendingPathComponent:child]);
+        code = candidate;
+        break;
+    }
+    if (!code && fallbackCode.length > 0) {
+        NSString *alt = [stage stringByAppendingPathComponent:fallbackCode];
+        [fm createDirectoryAtPath:alt withIntermediateDirectories:YES attributes:nil error:nil];
+        NSInteger extra = s2_unzip_to_dir(zipPath, alt, NO, progress);
+        if (extra == -2) return S2PackStageNoSpace;
+        if (extra < 0) return S2PackStageBadZip;
+        *extracted += extra;
+        s2_flatten_single_wrapper(alt);
+        if (s2_pack_has_core_resources(stage, fallbackCode)) code = fallbackCode;
+    }
+    if (!code) return S2PackStageNoPack;
+    *codeOut = code;
+    if (!s2_pack_has_core_resources(stage, code)) {
+        *detailOut = [NSString stringWithFormat:@"%@ (%@)", code,
+                      s2_pack_layout_hint([stage stringByAppendingPathComponent:code])];
+        return S2PackStageWeakContent;
+    }
+    return S2PackStageOK;
 }
 
 // devolve caminho solto da expansão apenas se for EP1..SP8 válido
@@ -520,6 +616,14 @@ static BOOL s2_pack_installed(NSString *code) {
     NSString *base = s2_sims_base_dir();
     NSString *game = [base stringByAppendingPathComponent:@"game"];
     if (s2_pack_has_core_resources(game, code)) return YES;
+    // pasta solta com TSData preenchido vale como instalada, mesmo sem o Objects.package classico
+    for (NSString *dir in @[game, base]) {
+        NSString *tsdata = s2_case_insensitive_child([dir stringByAppendingPathComponent:code], @"TSData");
+        BOOL isDirectory = NO;
+        if (tsdata && [[NSFileManager defaultManager] fileExistsAtPath:tsdata isDirectory:&isDirectory] && isDirectory &&
+            [[NSFileManager defaultManager] contentsOfDirectoryAtPath:tsdata error:nil].count > 0)
+            return YES;
+    }
     for (NSString *dir in @[base, game]) {
         NSData *z = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"game.zmi"]
                                            options:NSDataReadingMappedIfSafe error:nil];
@@ -2252,36 +2356,22 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
         NSMutableDictionary<NSString *, NSString *> *stagedPacks = [NSMutableDictionary dictionary];
         NSInteger total = 0;
         BOOL bad = NO, noSpace = NO, incomplete = NO, duplicate = NO;
+        S2PackStageResult stageResult = S2PackStageOK;
+        NSString *weakDetail = nil;
         for (NSUInteger i = 0; i < urls.count; i++) {
             NSString *stage = [workRoot stringByAppendingPathComponent:[NSString stringWithFormat:@"archive-%lu", (unsigned long)i]];
             [fm createDirectoryAtPath:stage withIntermediateDirectories:YES attributes:nil error:nil];
-            NSInteger n = s2_unzip_to_dir(urls[i].path, stage, YES, ^(float frac, NSString *label) {
-                [self updateProgress:frac detail:label];
-            });
-            if (n == -2) { noSpace = YES; break; }
-            if (n < 0) { bad = YES; break; }
+            NSString *code = nil, *detail = nil;
+            NSInteger n = 0;
+            NSString *fallbackCode = urls[i].lastPathComponent.stringByDeletingPathExtension.uppercaseString;
+            S2PackStageResult staged = s2_stage_pack_archive(urls[i].path, stage, fallbackCode, &n, &code, &detail,
+                ^(float frac, NSString *label) { [self updateProgress:frac detail:label]; });
             total += n;
-
-            NSArray<NSString *> *children = [fm contentsOfDirectoryAtPath:stage error:nil];
-            NSUInteger foundInArchive = 0;
-            for (NSString *child in children) {
-                NSString *code = child.uppercaseString;
-                if (!s2_is_pack(code)) continue;
-                foundInArchive++;
-                if (!s2_pack_has_core_resources(stage, code)) {
-                    incomplete = YES;
-                    break;
-                }
-                if (stagedPacks[code]) {
-                    duplicate = YES;
-                    break;
-                }
-                stagedPacks[code] = [stage stringByAppendingPathComponent:child];
-            }
-            if (incomplete || duplicate || foundInArchive == 0) {
-                if (foundInArchive == 0) bad = YES;
-                break;
-            }
+            if (staged == S2PackStageNoSpace) { noSpace = YES; break; }
+            if (staged == S2PackStageWeakContent) { weakDetail = detail; staged = S2PackStageOK; }
+            if (staged != S2PackStageOK) { bad = YES; stageResult = staged; break; }
+            if (stagedPacks[code]) { duplicate = YES; break; }
+            stagedPacks[code] = [stage stringByAppendingPathComponent:code];
         }
         for (NSUInteger i = 0; i < urls.count; i++)
             if (scopedFlags[i].boolValue) [urls[i] stopAccessingSecurityScopedResource];
@@ -2339,11 +2429,13 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
             [self reloadUI];
             NSString *msg;
             if (noSpace) msg = [NSString stringWithFormat:L(@"Espaço insuficiente! Livre: %@", @"Not enough storage! Free: %@", @"¡Espacio insuficiente! Libre: %@"), s2_fmt_bytes(s2_free_disk_bytes())];
-            else if (incomplete) msg = L(@"Expansão incompleta: o ZIP precisa incluir um TSData/Res/Objects.package válido. Nenhum arquivo foi instalado.", @"Incomplete expansion: the ZIP must include a valid TSData/Res/Objects.package. Nothing was installed.", @"Expansión incompleta: el ZIP debe incluir un TSData/Res/Objects.package válido. No se instaló nada.");
+
             else if (duplicate) msg = L(@"O mesmo pack aparece em mais de um ZIP selecionado. Importe um arquivo por pack.", @"The same pack appears in multiple selected ZIPs. Import one archive per pack.", @"El mismo pack aparece en varios ZIP. Importa un archivo por pack.");
-            else if (bad) msg = L(@"Falhou: ZIP inválido, sem pasta EPx/SPx compatível ou Zip64 não suportado.", @"Failed: invalid ZIP, no compatible EPx/SPx folder, or unsupported Zip64.", @"Error: ZIP inválido, sin carpeta EPx/SPx compatible o Zip64 no compatible.");
+            else if (stageResult == S2PackStageNoPack) msg = L(@"Não achei a pasta da expansão no ZIP. A estrutura precisa ser EP7.zip → EP7 → TSData. (Também aceito TSData na raiz, desde que o arquivo se chame EP7.zip.)", @"Could not find the expansion folder in the ZIP. The structure must be EP7.zip → EP7 → TSData. (TSData at the root also works, as long as the file is named EP7.zip.)", @"No encontré la carpeta de la expansión en el ZIP. La estructura debe ser EP7.zip → EP7 → TSData. (También acepto TSData en la raíz, si el archivo se llama EP7.zip.)");
+            else if (bad) msg = L(@"Falhou: ZIP inválido ou Zip64 não suportado.", @"Failed: invalid ZIP or unsupported Zip64.", @"Error: ZIP inválido o Zip64 no compatible.");
             else if (installFailed && recoveryNeeded) msg = [NSString stringWithFormat:L(@"Falha ao instalar e restaurar automaticamente. Os arquivos de recuperação foram mantidos em %@.", @"Installation and automatic rollback failed. Recovery files were kept at %@.", @"Falló la instalación y la restauración automática. Los archivos de recuperación se conservaron en %@."), workRoot];
             else if (installFailed) msg = L(@"Não foi possível instalar o pack. A instalação anterior foi restaurada.", @"Could not install the pack. The previous installation was restored.", @"No se pudo instalar el pack. Se restauró la instalación anterior.");
+            else if (weakDetail.length > 0) msg = [NSString stringWithFormat:L(@"%ld arquivos extraídos e instalados. Aviso: não achei nenhum .package do jogo (DBPF) em %@. Se o pack não aparecer no jogo, refaça o ZIP com a pasta EPx completa (TSData dentro dela).", @"%ld files extracted and installed. Warning: no game .package (DBPF) found in %@. If the pack does not show up in the game, redo the ZIP with the whole EPx folder (TSData inside it).", @"%ld archivos extraídos e instalados. Aviso: no encontré ningún .package del juego (DBPF) en %@. Si el pack no aparece en el juego, rehaz el ZIP con la carpeta EPx completa (TSData dentro)."), (long)total, weakDetail];
             else msg = [NSString stringWithFormat:L(@"%ld arquivos extraídos; conteúdo validado e instalado.", @"%ld files extracted; content validated and installed.", @"%ld archivos extraídos; contenido validado e instalado."), (long)total];
             [self showAlert:L(@"Expansão", @"Expansion", @"Expansión") message:msg];
         });

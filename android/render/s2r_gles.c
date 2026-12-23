@@ -1832,8 +1832,8 @@ static int feedback_snapshot(s2r_image *img, gl_tex *g)
     }
     if (G.feedback_img != img || G.feedback_serial != g->write_serial) {
         extern int s2r_trace_frame;
-        if (s2r_trace_frame) LOGGL("trace feedback-copy frame=%u read_fbo=%u source_tex=%u snapshot_tex=%u size=%ux%u write_serial=%llu",
-            G.frame, G.cur_fbo, g->name, G.feedback_tex, img->width, img->height, (unsigned long long)g->write_serial);
+        if (s2r_trace_frame) LOGGL("trace feedback-copy frame=%llu read_fbo=%u source_tex=%u snapshot_tex=%u size=%ux%u write_serial=%llu",
+            (unsigned long long)G.frame, G.cur_fbo, g->name, G.feedback_tex, img->width, img->height, (unsigned long long)g->write_serial);
         glReadBuffer(GL_COLOR_ATTACHMENT0);
         glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, (GLsizei)img->width, (GLsizei)img->height);
         glReadBuffer(GL_COLOR_ATTACHMENT0);
@@ -2052,7 +2052,7 @@ static void clear_rects(uint32_t flags, const int32_t *rects, uint32_t count, ui
     if (flags & 2) { glDepthMask(GL_TRUE); glClearDepthf(z); bits |= GL_DEPTH_BUFFER_BIT; }
     if (flags & 4) { glStencilMask(0xFF); glClearStencil((GLint)stencil); bits |= GL_STENCIL_BUFFER_BIT; }
     extern int s2r_trace_frame;
-    if (s2r_trace_frame) LOGGL("trace clear frame=%u fbo=%u bits=%X rects=%u size=%ux%u", G.frame, G.cur_fbo, bits, count, G.target_w, G.target_h);
+    if (s2r_trace_frame) LOGGL("trace clear frame=%llu fbo=%u bits=%X rects=%u size=%ux%u", (unsigned long long)G.frame, G.cur_fbo, bits, count, G.target_w, G.target_h);
     for (uint32_t i = 0; i < count; ++i) {
         int32_t x0 = rects[4 * i], y0 = rects[4 * i + 1], x1 = rects[4 * i + 2], y1 = rects[4 * i + 3];
         if (x0 < 0) x0 = 0;
@@ -2503,7 +2503,7 @@ static int gl_blit(s2r_device *d, const s2r_target *src, const uint32_t *sr, con
         GLint read_fbo = 0, draw_fbo = 0;
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_fbo);
-        LOGGL("trace blit frame=%u read_fbo=%d draw_fbo=%d src=%d,%d-%d,%d dst=%d,%d-%d,%d mask=%X", G.frame,
+        LOGGL("trace blit frame=%llu read_fbo=%d draw_fbo=%d src=%d,%d-%d,%d dst=%d,%d-%d,%d mask=%X", (unsigned long long)G.frame,
             read_fbo, draw_fbo, a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3],
             s->depth ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : GL_COLOR_BUFFER_BIT);
     }

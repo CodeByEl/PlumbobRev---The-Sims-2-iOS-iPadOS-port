@@ -175,10 +175,10 @@ static void *game_thread_main(void *arg) {
 static NSString *s2_active_userdata_dir(NSString *base, NSError **error);
 
 static void s2_apply_pack_settings(NSString *baseSims) {
-    static NSString *const packs[] = {
+    NSArray<NSString *> *packs = @[
         @"EP1", @"EP2", @"EP3", @"EP4", @"EP5", @"EP6", @"EP7", @"EP8",
         @"SP1", @"SP2", @"SP4", @"SP5", @"SP6", @"SP7"
-    };
+    ];
     NSString *path = [baseSims stringByAppendingPathComponent:@"disabled_packs.txt"];
     NSString *contents = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
     NSMutableSet<NSString *> *disabled = [NSMutableSet set];

@@ -9,7 +9,7 @@
 
 static NSString *const S2_WAHADINHO_URL    = @"https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS";
 static NSString *const S2_ANDROID_PORT_URL = @"https://github.com/phys-winner/pc_decomp_ts2";
-static NSString *const S2_CODEBYEL_URL     = @"https://github.com/CodeByEl/PlumbobRev";
+static NSString *const S2_CODEBYEL_URL     = @"https://github.com/CodeByEl/codebyel";
 static NSString *const S2_ANGLE_IOS_URL    = @"https://github.com/jm2/angle-ios";
 static NSString *const S2_WAHADINHO_KOFI_URL = @"https://ko-fi.com/wahadinho";
 static NSString *const S2_CODEBYEL_KOFI_URL = @"https://ko-fi.com/codebyel";

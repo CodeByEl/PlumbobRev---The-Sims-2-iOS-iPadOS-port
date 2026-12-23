@@ -4,7 +4,7 @@
 
 PlumbobRev adds a native game launcher, on-device file and save management, named save profiles, refined iPad controls, and performance diagnostics. See [CHANGELOG.md](CHANGELOG.md) for the enhancements made in this project compared with its shared starting point.
 
-[**View the PlumbobRev repository**](https://github.com/CodeByEl/PlumbobRev) · [**Support development on Ko-fi**](https://ko-fi.com/codebyel)
+[**View the PlumbobRev repository**](https://github.com/CodeByEl/codebyel) · [**Support development on Ko-fi**](https://ko-fi.com/codebyel)
 
 > **Legal notice:** This repository does not include copyrighted game assets, textures, executables, or EA binaries. You must supply files from your own legal copy of **The Sims 2: Legacy Collection**, Steam build `18015495` (April 10, 2025).
 
@@ -90,7 +90,7 @@ Builds require macOS and Xcode with the iOS SDK. The source build also requires 
 
 ### Improvements and optimizations
 
-[CodeByEl](https://github.com/CodeByEl) develops [PlumbobRev](https://github.com/CodeByEl/PlumbobRev) and its improvements and optimizations. See [CHANGELOG.md](CHANGELOG.md) for details.
+[CodeByEl](https://github.com/CodeByEl) develops [PlumbobRev](https://github.com/CodeByEl/codebyel) and its improvements and optimizations. See [CHANGELOG.md](CHANGELOG.md) for details.
 
 ### Original project
 

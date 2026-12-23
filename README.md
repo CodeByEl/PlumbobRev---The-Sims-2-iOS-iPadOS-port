@@ -18,6 +18,7 @@ PlumbobRev adds a native game launcher, on-device file and save management, refi
 - **Game file management:** Imports the required game archives and executable files into the expected locations.
 - **Expansion management:** Imports and removes supported expansion and stuff packs, with extraction progress and free-space checks.
 - **Save management:** Creates, shares, restores, and removes backups of user data.
+- **Save profiles:** Create named profiles with either empty saves or a copy of the active profile, then switch between them without overwriting existing saves. Existing saves stay in the default profile.
 - **Touch and pointer refinements:** Improves game-view input handling for touch, physical keyboards, trackpads, and mouse pointers.
 - **Placement controls:** On-screen controls for adjusting placement height, rotating, confirming, and cancelling.
 - **Performance diagnostics:** An optional live FPS counter in the game's upper-left corner, plus optional FPS, memory, and thermal reporting in `perf.log`.
@@ -67,7 +68,7 @@ The in-game HUD also provides controls for wall visibility, object rotation, pau
    - `ijl15.dll`
 4. Follow the import status and progress in the launcher, then choose **Play**.
 
-The launcher places the files in the locations expected by the port. Use the **Expansions** section to import a ZIP containing complete supported `EPx`/`SPx` folders, including a valid `TSData/Res/Objects.package`; incomplete archives are rejected instead of being shown as installed. The launcher also provides save backup and restore tools, language preferences, and an optional performance-log switch.
+The launcher places the files in the locations expected by the port. Use the **Expansions** section to import a ZIP containing complete supported `EPx`/`SPx` folders, including a valid `TSData/Res/Objects.package`; incomplete archives are rejected instead of being shown as installed. In **Saves**, create an empty profile or copy the active profile, then select the profile to use on the next game launch. Existing saves are kept in the default profile. Backups and restores apply to the selected profile. The launcher also provides language preferences and an optional performance-log switch.
 
 To access app documents through Files, launch the app once and open **Files → On My iPad → The Sims 2**. Startup and runtime diagnostics are written to `Sims2/boot.log`; performance data is written to `Sims2/perf.log` when logging is enabled.
 

@@ -172,6 +172,8 @@ static void *game_thread_main(void *arg) {
     return NULL;
 }
 
+static NSString *s2_active_userdata_dir(NSString *base, NSError **error);
+
 static void s2_apply_pack_settings(NSString *baseSims) {
     static NSString *const packs[] = {
         @"EP1", @"EP2", @"EP3", @"EP4", @"EP5", @"EP6", @"EP7", @"EP8",
@@ -197,7 +199,12 @@ static void start_game_once(void) {
         NSString *cacheBase = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
         NSString *baseSims = [docDir stringByAppendingPathComponent:@"Sims2"];
         NSString *gamePath = [baseSims stringByAppendingPathComponent:@"game"];
-        NSString *dataPath = [baseSims stringByAppendingPathComponent:@"userdata"];
+        NSError *profileError = nil;
+        NSString *dataPath = s2_active_userdata_dir(baseSims, &profileError);
+        if (!dataPath) {
+            NSLog(@"Could not load active save profile: %@", profileError.localizedDescription);
+            return;
+        }
         NSString *extRuntime = [baseSims stringByAppendingPathComponent:@"runtime"];
         NSString *shaderCache = [cacheBase stringByAppendingPathComponent:@"Sims2Shaders_v2"];
         NSString *bundleRuntime = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"runtime"];
@@ -215,7 +222,9 @@ static void start_game_once(void) {
         NSString *langFile = [dataPath stringByAppendingPathComponent:@"language.txt"];
         NSString *savedLang = [NSString stringWithContentsOfFile:langFile encoding:NSUTF8StringEncoding error:nil];
         savedLang = [savedLang stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if ((!savedLang || savedLang.length == 0) && !getenv("S2_STEAM_LANGUAGE") && !getenv("S2_LANGUAGE")) {
+        if (savedLang.length > 0) {
+            setenv("S2_STEAM_LANGUAGE", savedLang.UTF8String, 1);
+        } else {
             setenv("S2_STEAM_LANGUAGE", "brazilian", 1);
         }
 

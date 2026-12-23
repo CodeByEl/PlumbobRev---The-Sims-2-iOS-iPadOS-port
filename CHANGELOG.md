@@ -18,6 +18,7 @@ Compared with the Wahadinho port at the shared base commit [`609fe1c`](https://g
 - **Native game launcher:** Added an iOS launcher with setup guidance, game-file import and validation, status and progress feedback, and controls to start the game.
 - **Expansion management:** Added importing and removing expansion/stuff packs from ZIP files, with path validation, free-space checks, and extraction progress.
 - **Save backups:** Added creating, sharing, restoring, listing, and deleting backups of user data.
+- **Save profiles:** Added named, independent save profiles with empty-profile creation, copying from the active profile, and switching at the next game launch. Existing saves remain in the default profile; backups and restores apply to the selected profile.
 - **Localization and preferences:** Added launcher text in Portuguese, English, and Spanish, plus language selection and settings for optional performance logging.
 - **Performance HUD and logs:** Added optional FPS, memory usage, peak memory, available memory, and thermal-state reporting.
 - **In-game FPS counter:** Added a separate optional live FPS display in the upper-left corner of the game screen.

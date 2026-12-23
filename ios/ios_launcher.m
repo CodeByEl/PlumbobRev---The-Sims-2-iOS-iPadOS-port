@@ -26,6 +26,163 @@ static NSString *s2_backups_dir(void) {
     return dir;
 }
 
+static NSString *const S2SaveProfilesIndexFile = @"save_profiles.plist";
+static NSString *const S2SaveProfilesDirectory = @"save_profiles";
+static NSString *const S2DefaultSaveProfileID = @"default";
+static NSString *L(NSString *pt, NSString *en, NSString *es);
+
+static void s2_set_save_profile_error(NSError **error, NSInteger code, NSString *description) {
+    if (error) {
+        *error = [NSError errorWithDomain:@"PlumbobRev.SaveProfiles"
+                                     code:code
+                                 userInfo:@{NSLocalizedDescriptionKey: description}];
+    }
+}
+
+static NSDictionary *s2_default_save_profile_index(void) {
+    return @{
+        @"version": @1,
+        @"activeProfileID": S2DefaultSaveProfileID,
+        @"profiles": @[@{@"id": S2DefaultSaveProfileID, @"name": @"Default"}],
+    };
+}
+
+static NSDictionary *s2_load_save_profile_index(NSString *base, NSError **error) {
+    NSString *path = [base stringByAppendingPathComponent:S2SaveProfilesIndexFile];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return s2_default_save_profile_index();
+
+    NSError *readError = nil;
+    NSData *data = [NSData dataWithContentsOfFile:path options:0 error:&readError];
+    if (!data) {
+        if (error) *error = readError;
+        return nil;
+    }
+
+    NSError *parseError = nil;
+    id value = [NSPropertyListSerialization propertyListWithData:data
+                                                        options:NSPropertyListImmutable
+                                                         format:NULL
+                                                          error:&parseError];
+    if (![value isKindOfClass:NSDictionary.class]) {
+        if (error) *error = parseError ?: [NSError errorWithDomain:@"PlumbobRev.SaveProfiles" code:1 userInfo:@{NSLocalizedDescriptionKey: @"Save profile index is not a dictionary."}];
+        return nil;
+    }
+
+    NSDictionary *index = value;
+    NSArray *profiles = index[@"profiles"];
+    NSString *activeID = index[@"activeProfileID"];
+    if (![index[@"version"] isEqual:@1] || ![profiles isKindOfClass:NSArray.class] || ![activeID isKindOfClass:NSString.class]) {
+        s2_set_save_profile_error(error, 2, @"Save profile index has an unsupported format.");
+        return nil;
+    }
+
+    NSMutableSet<NSString *> *identifiers = [NSMutableSet set];
+    NSMutableSet<NSString *> *names = [NSMutableSet set];
+    BOOL foundDefault = NO;
+    for (id item in profiles) {
+        if (![item isKindOfClass:NSDictionary.class]) {
+            s2_set_save_profile_error(error, 3, @"Save profile metadata is invalid.");
+            return nil;
+        }
+        NSString *identifier = item[@"id"];
+        NSString *name = item[@"name"];
+        if (![identifier isKindOfClass:NSString.class] || ![name isKindOfClass:NSString.class] ||
+            name.length == 0 || name.length > 40 ||
+            ![[name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:name]) {
+            s2_set_save_profile_error(error, 4, @"A save profile has an invalid name or identifier.");
+            return nil;
+        }
+
+        if ([identifier isEqualToString:S2DefaultSaveProfileID]) {
+            if (foundDefault || ![name isEqualToString:@"Default"]) {
+                s2_set_save_profile_error(error, 5, @"The default save profile metadata is invalid.");
+                return nil;
+            }
+            foundDefault = YES;
+        } else {
+            NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:identifier];
+            if (!uuid || ![uuid.UUIDString.lowercaseString isEqualToString:identifier]) {
+                s2_set_save_profile_error(error, 6, @"A save profile identifier is invalid.");
+                return nil;
+            }
+        }
+
+        NSString *normalizedName = name.lowercaseString;
+        if ([identifiers containsObject:identifier] || [names containsObject:normalizedName]) {
+            s2_set_save_profile_error(error, 7, @"Save profile names and identifiers must be unique.");
+            return nil;
+        }
+        [identifiers addObject:identifier];
+        [names addObject:normalizedName];
+    }
+
+    if (!foundDefault || ![identifiers containsObject:activeID]) {
+        s2_set_save_profile_error(error, 8, @"The active save profile is missing.");
+        return nil;
+    }
+    return index;
+}
+
+static BOOL s2_write_save_profile_index(NSString *base, NSDictionary *index, NSError **error) {
+    NSError *serializeError = nil;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:index
+                                                               format:NSPropertyListBinaryFormat_v1_0
+                                                              options:0
+                                                                error:&serializeError];
+    if (!data) {
+        if (error) *error = serializeError;
+        return NO;
+    }
+    return [data writeToFile:[base stringByAppendingPathComponent:S2SaveProfilesIndexFile]
+                     options:NSDataWritingAtomic
+                       error:error];
+}
+
+static NSString *s2_save_profile_directory(NSString *base, NSString *identifier) {
+    if ([identifier isEqualToString:S2DefaultSaveProfileID])
+        return [base stringByAppendingPathComponent:@"userdata"];
+    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:identifier];
+    if (!uuid || ![uuid.UUIDString.lowercaseString isEqualToString:identifier]) return nil;
+    NSString *profiles = [base stringByAppendingPathComponent:S2SaveProfilesDirectory];
+    return [profiles stringByAppendingPathComponent:identifier];
+}
+
+static NSString *s2_active_userdata_dir(NSString *base, NSError **error) {
+    NSDictionary *index = s2_load_save_profile_index(base, error);
+    if (!index) return nil;
+    NSString *identifier = index[@"activeProfileID"];
+    NSString *profileDir = s2_save_profile_directory(base, identifier);
+    if (!profileDir) {
+        s2_set_save_profile_error(error, 9, @"The active save profile path is invalid.");
+        return nil;
+    }
+    if (![identifier isEqualToString:S2DefaultSaveProfileID]) {
+        BOOL isDirectory = NO;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:profileDir isDirectory:&isDirectory] || !isDirectory) {
+            s2_set_save_profile_error(error, 10, @"The active save profile folder is missing.");
+            return nil;
+        }
+        profileDir = [profileDir stringByAppendingPathComponent:@"userdata"];
+        if (![fm fileExistsAtPath:profileDir isDirectory:&isDirectory] || !isDirectory) {
+            s2_set_save_profile_error(error, 11, @"The active save profile data folder is missing.");
+            return nil;
+        }
+    }
+    return profileDir;
+}
+
+static NSString *s2_save_profile_name(NSDictionary *index, NSString *identifier) {
+    for (NSDictionary *profile in index[@"profiles"]) {
+        if ([profile[@"id"] isEqualToString:identifier]) {
+            if ([identifier isEqualToString:S2DefaultSaveProfileID])
+                return L(@"Padrão (saves existentes)", @"Default (existing saves)", @"Predeterminado (partidas existentes)");
+            return profile[@"name"];
+        }
+    }
+    return nil;
+}
+
 static NSString *s2_shader_cache_dir(void) {
     NSString *cacheBase = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     return [cacheBase stringByAppendingPathComponent:@"Sims2Shaders_v2"];
@@ -36,7 +193,9 @@ static uint32_t s2_u32(const uint8_t *p) { return s2_u16(p) | (s2_u16(p + 2) << 
 
 // texto no idioma escolhido no seletor (PT-BR, PT-PT, EN, ES)
 static NSString *L(NSString *pt, NSString *en, NSString *es) {
-    NSString *f = [s2_sims_base_dir() stringByAppendingPathComponent:@"userdata/language.txt"];
+    NSString *base = s2_sims_base_dir();
+    NSString *userdata = s2_active_userdata_dir(base, nil) ?: [base stringByAppendingPathComponent:@"userdata"];
+    NSString *f = [userdata stringByAppendingPathComponent:@"language.txt"];
     NSString *v = [NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil];
     if ([v hasPrefix:@"english"]) return en;
     if ([v hasPrefix:@"spanish"]) return es;
@@ -382,6 +541,9 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 };
 
 @interface Sims2LauncherViewController : UIViewController <UIDocumentPickerDelegate>
+- (void)onCreateSaveProfileTapped;
+- (void)createSaveProfileNamed:(NSString *)name copyActiveSaves:(BOOL)copyActiveSaves;
+- (void)onSelectSaveProfile:(UIButton *)sender;
 @property (nonatomic, copy) void (^onPlay)(void);
 @property (nonatomic, strong) UIButton *playButton;
 @property (nonatomic, strong) UILabel *statusBanner;
@@ -1135,9 +1297,76 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     [expViews addObject:expNote];
     [root addArrangedSubview:[self makeCard:L(@"EXPANSÕES E COLEÇÕES", @"EXPANSIONS AND STUFF PACKS", @"EXPANSIONES Y ACCESORIOS") content:expViews]];
 
-    // Card 3: Backups (criar, restaurar e listar) — aba Saves
+    // Card 3: Perfis e backups de saves
     NSMutableArray<UIView *> *saveViews = [NSMutableArray array];
-    [saveViews addObject:[self makeActionBtn:L(@"Fazer backup dos saves (userdata)", @"Back up saves (userdata)", @"Copia de seguridad de partidas")
+    NSError *profilesError = nil;
+    NSDictionary *profileIndex = s2_load_save_profile_index(base, &profilesError);
+    if (!profileIndex) {
+        UILabel *profileErrorLabel = [[UILabel alloc] init];
+        profileErrorLabel.text = [NSString stringWithFormat:L(@"Não foi possível ler os perfis de saves: %@", @"Could not read save profiles: %@", @"No se pudieron leer los perfiles: %@"), profilesError.localizedDescription ?: @"Unknown error"];
+        profileErrorLabel.font = [UIFont systemFontOfSize:12];
+        profileErrorLabel.textColor = UIColor.systemRedColor;
+        profileErrorLabel.numberOfLines = 0;
+        [saveViews addObject:profileErrorLabel];
+    } else {
+        NSString *activeProfileID = profileIndex[@"activeProfileID"];
+        NSString *activeProfileName = s2_save_profile_name(profileIndex, activeProfileID);
+        UILabel *profileDescription = [[UILabel alloc] init];
+        profileDescription.text = [NSString stringWithFormat:L(@"Perfil ativo: %@\nCada perfil mantém seus próprios dados. A troca vale na próxima inicialização do jogo.",
+                                                                @"Active profile: %@\nEach profile has separate game data. Switching applies the next time you launch the game.",
+                                                                @"Perfil activo: %@\nCada perfil tiene sus propios datos. El cambio se aplica al iniciar el juego."),
+                                   activeProfileName ?: @"—"];
+        profileDescription.font = [UIFont systemFontOfSize:12];
+        profileDescription.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.75];
+        profileDescription.numberOfLines = 0;
+        [saveViews addObject:profileDescription];
+        NSError *activeProfileError = nil;
+        if (!s2_active_userdata_dir(base, &activeProfileError)) {
+            UILabel *activeProfileWarning = [[UILabel alloc] init];
+            activeProfileWarning.text = [NSString stringWithFormat:L(@"O perfil ativo não está disponível: %@", @"The active profile is unavailable: %@", @"El perfil activo no está disponible: %@"),
+                                         activeProfileError.localizedDescription ?: @""];
+            activeProfileWarning.font = [UIFont systemFontOfSize:12];
+            activeProfileWarning.textColor = UIColor.systemRedColor;
+            activeProfileWarning.numberOfLines = 0;
+            [saveViews addObject:activeProfileWarning];
+        }
+        [saveViews addObject:[self makeActionBtn:L(@"＋ Criar perfil de saves", @"＋ Create save profile", @"＋ Crear perfil de partidas")
+                                              bg:[UIColor colorWithRed:0.18 green:0.50 blue:0.46 alpha:1.0]
+                                              fg:UIColor.whiteColor
+                                          action:@selector(onCreateSaveProfileTapped)]];
+
+        NSArray<NSDictionary *> *profiles = [profileIndex[@"profiles"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            BOOL aDefault = [a[@"id"] isEqualToString:S2DefaultSaveProfileID];
+            BOOL bDefault = [b[@"id"] isEqualToString:S2DefaultSaveProfileID];
+            if (aDefault != bDefault) return aDefault ? NSOrderedAscending : NSOrderedDescending;
+            return [s2_save_profile_name(profileIndex, a[@"id"]) localizedCaseInsensitiveCompare:s2_save_profile_name(profileIndex, b[@"id"])];
+        }];
+        for (NSDictionary *profile in profiles) {
+            NSString *identifier = profile[@"id"];
+            NSString *name = s2_save_profile_name(profileIndex, identifier);
+            BOOL isActive = [identifier isEqualToString:activeProfileID];
+            NSString *title = isActive
+                ? [NSString stringWithFormat:L(@"✓ %@ — ativo", @"✓ %@ — active", @"✓ %@ — activo"), name]
+                : [NSString stringWithFormat:L(@"Usar: %@", @"Use: %@", @"Usar: %@"), name];
+            UIButton *selectButton = [self makeActionBtn:title
+                                                      bg:isActive ? [UIColor colorWithRed:0.18 green:0.50 blue:0.46 alpha:0.45] : [[UIColor whiteColor] colorWithAlphaComponent:0.10]
+                                                      fg:UIColor.whiteColor
+                                                  action:@selector(onSelectSaveProfile:)];
+            selectButton.accessibilityIdentifier = identifier;
+            selectButton.enabled = !isActive;
+            [saveViews addObject:selectButton];
+        }
+    }
+
+    UILabel *backupNote = [[UILabel alloc] init];
+    backupNote.text = L(@"Backups e restaurações usam o perfil atualmente selecionado.",
+                        @"Backups and restores use the currently selected profile.",
+                        @"Las copias y restauraciones usan el perfil seleccionado.");
+    backupNote.font = [UIFont systemFontOfSize:12];
+    backupNote.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.65];
+    backupNote.numberOfLines = 0;
+    [saveViews addObject:backupNote];
+    [saveViews addObject:[self makeActionBtn:L(@"Fazer backup do perfil ativo", @"Back up active profile", @"Crear copia del perfil activo")
                                           bg:[UIColor colorWithRed:0.18 green:0.50 blue:0.46 alpha:1.0]
                                           fg:[UIColor whiteColor]
                                       action:@selector(onBackupTapped)]];
@@ -1270,7 +1499,9 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 }
 
 - (NSInteger)currentLangIndex {
-    NSString *langFile = [s2_sims_base_dir() stringByAppendingPathComponent:@"userdata/language.txt"];
+    NSString *base = s2_sims_base_dir();
+    NSString *userdata = s2_active_userdata_dir(base, nil) ?: [base stringByAppendingPathComponent:@"userdata"];
+    NSString *langFile = [userdata stringByAppendingPathComponent:@"language.txt"];
     NSString *saved = [NSString stringWithContentsOfFile:langFile encoding:NSUTF8StringEncoding error:nil];
     saved = [[saved stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
     NSInteger idx = [self.langCodes indexOfObject:saved];
@@ -1279,8 +1510,20 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 
 - (void)onLangChanged {
     NSString *code = self.langCodes[self.langControl.selectedSegmentIndex];
-    NSString *langFile = [s2_sims_base_dir() stringByAppendingPathComponent:@"userdata/language.txt"];
-    [code writeToFile:langFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSError *profileError = nil;
+    NSString *userdata = s2_active_userdata_dir(s2_sims_base_dir(), &profileError);
+    if (!userdata) {
+        [self showAlert:L(@"Perfil de saves indisponível", @"Save profile unavailable", @"Perfil de partidas no disponible")
+                message:profileError.localizedDescription];
+        return;
+    }
+    NSError *writeError = nil;
+    NSString *langFile = [userdata stringByAppendingPathComponent:@"language.txt"];
+    if (![code writeToFile:langFile atomically:YES encoding:NSUTF8StringEncoding error:&writeError]) {
+        [self showAlert:L(@"Erro ao salvar idioma", @"Could not save language", @"No se pudo guardar el idioma")
+                message:writeError.localizedDescription];
+        return;
+    }
     setenv("S2_STEAM_LANGUAGE", code.UTF8String, 1);
     [self reloadUI];
 }
@@ -1398,11 +1641,228 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     [self presentViewController:ac animated:YES completion:nil];
 }
 
+- (void)onCreateSaveProfileTapped {
+    UIAlertController *prompt = [UIAlertController alertControllerWithTitle:L(@"Novo perfil de saves", @"New save profile", @"Nuevo perfil de partidas")
+                                                                     message:L(@"Escolha um nome. Depois você poderá começar vazio ou copiar os saves do perfil ativo.",
+                                                                               @"Choose a name. You can then start empty or copy saves from the active profile.",
+                                                                               @"Elige un nombre. Después puedes empezar vacío o copiar las partidas del perfil activo.")
+                                                              preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = L(@"Nome do perfil", @"Profile name", @"Nombre del perfil");
+        field.returnKeyType = UIReturnKeyDone;
+        field.autocapitalizationType = UITextAutocapitalizationTypeWords;
+    }];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Cancelar", @"Cancel", @"Cancelar") style:UIAlertActionStyleCancel handler:nil]];
+    [prompt addAction:[UIAlertAction actionWithTitle:L(@"Continuar", @"Continue", @"Continuar") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        (void)action;
+        NSString *name = [[prompt.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] copy];
+        if (name.length == 0 || name.length > 40 || [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
+            [self showAlert:L(@"Nome inválido", @"Invalid name", @"Nombre no válido")
+                    message:L(@"Use um nome de 1 a 40 caracteres, sem quebras de linha.", @"Use a name from 1 to 40 characters, without line breaks.", @"Usa un nombre de 1 a 40 caracteres, sin saltos de línea.")];
+            return;
+        }
+
+        NSError *error = nil;
+        NSDictionary *index = s2_load_save_profile_index(s2_sims_base_dir(), &error);
+        if (!index) {
+            [self showAlert:L(@"Erro nos perfis", @"Profile error", @"Error de perfiles") message:error.localizedDescription];
+            return;
+        }
+        for (NSDictionary *profile in index[@"profiles"]) {
+            if ([profile[@"name"] caseInsensitiveCompare:name] == NSOrderedSame) {
+                [self showAlert:L(@"Nome já usado", @"Name already used", @"Nombre ya utilizado")
+                        message:L(@"Escolha um nome diferente para cada perfil.", @"Choose a different name for each profile.", @"Elige un nombre diferente para cada perfil.")];
+                return;
+            }
+        }
+
+        UIAlertController *mode = [UIAlertController alertControllerWithTitle:name
+                                                                       message:L(@"Como deseja iniciar este perfil?",
+                                                                                 @"How would you like to start this profile?",
+                                                                                 @"¿Cómo quieres iniciar este perfil?")
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [mode addAction:[UIAlertAction actionWithTitle:L(@"Começar vazio", @"Start empty", @"Empezar vacío") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            [self createSaveProfileNamed:name copyActiveSaves:NO];
+        }]];
+        [mode addAction:[UIAlertAction actionWithTitle:L(@"Copiar saves atuais", @"Copy current saves", @"Copiar partidas actuales") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            [self createSaveProfileNamed:name copyActiveSaves:YES];
+        }]];
+        [mode addAction:[UIAlertAction actionWithTitle:L(@"Cancelar", @"Cancel", @"Cancelar") style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:mode animated:YES completion:nil];
+    }]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+
+- (void)createSaveProfileNamed:(NSString *)name copyActiveSaves:(BOOL)copyActiveSaves {
+    NSString *base = s2_sims_base_dir();
+    NSError *indexError = nil;
+    NSDictionary *index = s2_load_save_profile_index(base, &indexError);
+    if (!index) {
+        [self showAlert:L(@"Erro nos perfis", @"Profile error", @"Error de perfiles") message:indexError.localizedDescription];
+        return;
+    }
+    for (NSDictionary *profile in index[@"profiles"]) {
+        if ([profile[@"name"] caseInsensitiveCompare:name] == NSOrderedSame) {
+            [self showAlert:L(@"Nome já usado", @"Name already used", @"Nombre ya utilizado")
+                    message:L(@"Escolha um nome diferente para cada perfil.", @"Choose a different name for each profile.", @"Elige un nombre diferente para cada perfil.")];
+            return;
+        }
+    }
+
+    NSError *activeError = nil;
+    NSString *sourceData = copyActiveSaves ? s2_active_userdata_dir(base, &activeError) : nil;
+    if (copyActiveSaves && !sourceData) {
+        [self showAlert:L(@"Perfil ativo indisponível", @"Active profile unavailable", @"Perfil activo no disponible") message:activeError.localizedDescription];
+        return;
+    }
+    if (copyActiveSaves) {
+        BOOL isDirectory = NO;
+        if (![[NSFileManager defaultManager] fileExistsAtPath:sourceData isDirectory:&isDirectory] || !isDirectory) {
+            [self showAlert:L(@"Saves indisponíveis", @"Saves unavailable", @"Partidas no disponibles")
+                    message:L(@"Não foi possível localizar a pasta de dados do perfil ativo.", @"Could not find the active profile's data folder.", @"No se encontró la carpeta de datos del perfil activo.")];
+            return;
+        }
+    }
+    unsigned long long dataSize = copyActiveSaves ? s2_dir_size(sourceData) : 0;
+    if (copyActiveSaves && s2_free_disk_bytes() < dataSize + (64ULL * 1024 * 1024)) {
+        [self showAlert:L(@"Espaço insuficiente", @"Not enough space", @"Sin espacio")
+                message:[NSString stringWithFormat:L(@"São necessários cerca de %@ livres (disponível: %@).",
+                                                     @"About %@ of free space is required (available: %@).",
+                                                     @"Se necesitan unos %@ libres (disponibles: %@)."),
+                         s2_fmt_bytes(dataSize + 64ULL * 1024 * 1024), s2_fmt_bytes(s2_free_disk_bytes())]];
+        return;
+    }
+
+    NSString *identifier = NSUUID.UUID.UUIDString.lowercaseString;
+    NSString *profilesDir = [base stringByAppendingPathComponent:S2SaveProfilesDirectory];
+    NSString *stagingDir = [profilesDir stringByAppendingPathComponent:[NSString stringWithFormat:@".creating-%@", identifier]];
+    NSString *profileDir = [profilesDir stringByAppendingPathComponent:identifier];
+    [self showProgress:L(@"Criando perfil…", @"Creating profile…", @"Creando perfil…")
+                detail:copyActiveSaves ? L(@"Copiando os saves atuais…", @"Copying current saves…", @"Copiando partidas actuales…")
+                                      : L(@"Preparando perfil vazio…", @"Preparing empty profile…", @"Preparando perfil vacío…")];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSError *operationError = nil;
+        NSString *cleanupPath = nil;
+        BOOL movedToFinal = NO;
+        BOOL success = [fm createDirectoryAtPath:profilesDir withIntermediateDirectories:YES attributes:nil error:&operationError] &&
+                       [fm createDirectoryAtPath:stagingDir withIntermediateDirectories:YES attributes:nil error:&operationError];
+        NSString *stagedData = [stagingDir stringByAppendingPathComponent:@"userdata"];
+        if (success) {
+            if (copyActiveSaves) {
+                success = [fm copyItemAtPath:sourceData toPath:stagedData error:&operationError];
+            } else {
+                success = [fm createDirectoryAtPath:stagedData withIntermediateDirectories:YES attributes:nil error:&operationError];
+            }
+        }
+        if (success) {
+            movedToFinal = [fm moveItemAtPath:stagingDir toPath:profileDir error:&operationError];
+            success = movedToFinal;
+        }
+
+        if (success) {
+            NSMutableDictionary *updated = [index mutableCopy];
+            NSMutableArray *profiles = [index[@"profiles"] mutableCopy];
+            [profiles addObject:@{@"id": identifier, @"name": name}];
+            updated[@"profiles"] = profiles;
+            updated[@"activeProfileID"] = identifier;
+            success = s2_write_save_profile_index(base, updated, &operationError);
+        }
+        if (!success) {
+            NSError *cleanupError = nil;
+            if ([fm fileExistsAtPath:stagingDir] && ![fm removeItemAtPath:stagingDir error:&cleanupError]) {
+                operationError = cleanupError;
+                cleanupPath = stagingDir;
+            }
+            cleanupError = nil;
+            if (movedToFinal && [fm fileExistsAtPath:profileDir] && ![fm removeItemAtPath:profileDir error:&cleanupError]) {
+                operationError = cleanupError;
+                cleanupPath = profileDir;
+            }
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self hideProgress];
+            [self reloadUI];
+            if (success) {
+                [self showAlert:L(@"Perfil criado", @"Profile created", @"Perfil creado")
+                        message:[NSString stringWithFormat:L(@"“%@” está ativo e será usado na próxima inicialização do jogo.",
+                                                             @"“%@” is active and will be used the next time you launch the game.",
+                                                             @"“%@” está activo y se usará al iniciar el juego."), name]];
+            } else {
+                [self showAlert:L(@"Não foi possível criar o perfil", @"Could not create profile", @"No se pudo crear el perfil")
+                        message:cleanupPath
+                            ? [NSString stringWithFormat:L(@"%@ Os arquivos temporários foram mantidos em %@.",
+                                                           @"%@ Temporary profile files were kept at %@.",
+                                                           @"%@ Los archivos temporales se conservaron en %@."),
+                               operationError.localizedDescription ?: @"", cleanupPath]
+                            : operationError.localizedDescription ?: L(@"A operação falhou sem concluir. Os saves atuais foram preservados.",
+                                                                        @"The operation did not complete. Current saves were preserved.",
+                                                                        @"La operación no se completó. Las partidas actuales se conservaron.")];
+            }
+        });
+    });
+}
+
+- (void)onSelectSaveProfile:(UIButton *)sender {
+    NSString *identifier = sender.accessibilityIdentifier;
+    if (!identifier.length) return;
+    NSString *base = s2_sims_base_dir();
+    NSError *error = nil;
+    NSDictionary *index = s2_load_save_profile_index(base, &error);
+    if (!index) {
+        [self showAlert:L(@"Erro nos perfis", @"Profile error", @"Error de perfiles") message:error.localizedDescription];
+        return;
+    }
+    BOOL found = NO;
+    for (NSDictionary *profile in index[@"profiles"]) {
+        if ([profile[@"id"] isEqualToString:identifier]) {
+            found = YES;
+            break;
+        }
+    }
+    if (!found) {
+        [self showAlert:L(@"Perfil indisponível", @"Profile unavailable", @"Perfil no disponible")
+                message:L(@"Esse perfil não existe mais.", @"This profile no longer exists.", @"Este perfil ya no existe.")];
+        return;
+    }
+    NSString *profileDir = s2_save_profile_directory(base, identifier);
+    if (![identifier isEqualToString:S2DefaultSaveProfileID]) {
+        BOOL isDirectory = NO;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *dataDir = [profileDir stringByAppendingPathComponent:@"userdata"];
+        if (![fm fileExistsAtPath:profileDir isDirectory:&isDirectory] || !isDirectory ||
+            ![fm fileExistsAtPath:dataDir isDirectory:&isDirectory] || !isDirectory) {
+            [self showAlert:L(@"Perfil indisponível", @"Profile unavailable", @"Perfil no disponible")
+                    message:L(@"A pasta de dados deste perfil não foi encontrada; ele não foi selecionado.", @"This profile's data folder is missing; it was not selected.", @"No se encontró la carpeta de datos de este perfil; no se seleccionó.")];
+            return;
+        }
+    }
+
+    NSMutableDictionary *updated = [index mutableCopy];
+    updated[@"activeProfileID"] = identifier;
+    if (!s2_write_save_profile_index(base, updated, &error)) {
+        [self showAlert:L(@"Erro ao selecionar perfil", @"Could not select profile", @"No se pudo seleccionar el perfil")
+                message:error.localizedDescription ?: L(@"Não foi possível salvar a seleção.", @"Could not save the selection.", @"No se pudo guardar la selección.")];
+        return;
+    }
+    [self reloadUI];
+}
+
 - (void)onPlayTapped {
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy] impactOccurred];
     if (!s2_required_files_ready(nil)) {
         [self showAlert:L(@"Arquivos ausentes", @"Missing files", @"Faltan archivos")
                 message:L(@"Importe game.zip, game.zmi, Sims2EP9.exe e ijl15.dll antes de iniciar para evitar que o app feche.", @"Import game.zip, game.zmi, Sims2EP9.exe and ijl15.dll first.", @"Importa game.zip, game.zmi, Sims2EP9.exe e ijl15.dll primero.")];
+        return;
+    }
+    NSError *profileError = nil;
+    if (!s2_active_userdata_dir(s2_sims_base_dir(), &profileError)) {
+        [self showAlert:L(@"Perfil de saves indisponível", @"Save profile unavailable", @"Perfil de partidas no disponible")
+                message:profileError.localizedDescription ?: L(@"Selecione um perfil válido antes de jogar.", @"Select a valid profile before playing.", @"Selecciona un perfil válido antes de jugar.")];
         return;
     }
     [self stopLauncherBGM];
@@ -1536,10 +1996,22 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 }
 
 - (void)restoreBackupFromPath:(NSString *)zipPath scopedURL:(NSURL *)scopedURL {
+    NSString *base = s2_sims_base_dir();
+    NSError *profileError = nil;
+    NSString *userdata = s2_active_userdata_dir(base, &profileError);
+    if (!userdata) {
+        [self showAlert:L(@"Perfil de saves indisponível", @"Save profile unavailable", @"Perfil de partidas no disponible")
+                message:profileError.localizedDescription];
+        return;
+    }
+    NSDictionary *profileIndex = s2_load_save_profile_index(base, nil);
+    NSString *activeProfileName = s2_save_profile_name(profileIndex, profileIndex[@"activeProfileID"]);
+
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Restaurar backup", @"Restore backup", @"Restaurar copia")
-        message:L(@"Isso vai substituir os saves atuais em Sims2/userdata pelo conteúdo deste .zip. Continuar?",
-                  @"This will replace current saves in Sims2/userdata with this .zip. Continue?",
-                  @"Esto reemplazará las partidas actuales en Sims2/userdata. ¿Continuar?")
+        message:[NSString stringWithFormat:L(@"Isso substituirá os dados do perfil %@ pelo conteúdo deste .zip. Continuar?",
+                                              @"This will replace profile %@'s data with this .zip. Continue?",
+                                              @"Esto reemplazará los datos del perfil %@ con este .zip. ¿Continuar?"),
+                 activeProfileName ?: @""]
         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:L(@"Cancelar", @"Cancel", @"Cancelar") style:UIAlertActionStyleCancel handler:nil]];
     [ac addAction:[UIAlertAction actionWithTitle:L(@"Restaurar", @"Restore", @"Restaurar") style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull a) {
@@ -1548,17 +2020,18 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
                     detail:L(@"Extraindo…", @"Extracting…", @"Extrayendo…")];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             BOOL scoped = scopedURL ? [scopedURL startAccessingSecurityScopedResource] : NO;
-            NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"s2_restore_tmp"];
+            NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"s2_restore_%@", NSUUID.UUID.UUIDString]];
             NSFileManager *fm = [NSFileManager defaultManager];
-            [fm removeItemAtPath:tmp error:nil];
-            [fm createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
-
-            NSInteger n = s2_unzip_to_dir(zipPath, tmp, NO, ^(float frac, NSString *label) {
+            NSError *operationError = nil;
+            BOOL tempReady = [fm createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:&operationError];
+            NSInteger n = tempReady ? s2_unzip_to_dir(zipPath, tmp, NO, ^(float frac, NSString *label) {
                 [self updateProgress:frac detail:label];
-            });
+            }) : -1;
             if (scoped) [scopedURL stopAccessingSecurityScopedResource];
 
             BOOL ok = (n > 0);
+            NSString *recoveryPath = nil;
+            NSString *cleanupWarning = nil;
             if (ok) {
                 NSMutableArray<NSString *> *items = [NSMutableArray array];
                 for (NSString *it in [fm contentsOfDirectoryAtPath:tmp error:nil]) {
@@ -1573,22 +2046,30 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
                         src = only;
                     }
                 }
-                NSString *base = s2_sims_base_dir();
-                NSString *userdata = [base stringByAppendingPathComponent:@"userdata"];
-                NSString *prevBak = [base stringByAppendingPathComponent:@"userdata_prev_bak"];
-                [fm removeItemAtPath:prevBak error:nil];
+                NSString *previousData = [userdata stringByAppendingFormat:@".restore-%@", NSUUID.UUID.UUIDString];
                 BOOL movedOld = NO;
                 if ([fm fileExistsAtPath:userdata]) {
-                    movedOld = [fm moveItemAtPath:userdata toPath:prevBak error:nil];
+                    movedOld = [fm moveItemAtPath:userdata toPath:previousData error:&operationError];
+                    if (!movedOld) ok = NO;
                 }
-                ok = [fm moveItemAtPath:src toPath:userdata error:nil];
+                if (ok) ok = [fm moveItemAtPath:src toPath:userdata error:&operationError];
                 if (ok) {
-                    if (movedOld) [fm removeItemAtPath:prevBak error:nil];
+                    if (movedOld && ![fm removeItemAtPath:previousData error:&operationError])
+                        cleanupWarning = [NSString stringWithFormat:L(@"Os saves anteriores foram mantidos em %@.", @"Previous saves were kept at %@.", @"Las partidas anteriores se conservaron en %@."), previousData];
                 } else if (movedOld) {
-                    [fm moveItemAtPath:prevBak toPath:userdata error:nil];
+                    NSError *rollbackError = nil;
+                    if (![fm moveItemAtPath:previousData toPath:userdata error:&rollbackError]) {
+                        recoveryPath = previousData;
+                        operationError = rollbackError;
+                    }
                 }
             }
-            [fm removeItemAtPath:tmp error:nil];
+            NSError *tempCleanupError = nil;
+            if ([fm fileExistsAtPath:tmp] && ![fm removeItemAtPath:tmp error:&tempCleanupError] && ok)
+                cleanupWarning = [NSString stringWithFormat:L(@"Saves restaurados, mas os arquivos temporários não puderam ser removidos: %@",
+                                                              @"Saves restored, but temporary files could not be removed: %@",
+                                                              @"Partidas restauradas, pero no se pudieron eliminar los archivos temporales: %@"),
+                                  tmp];
 
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self hideProgress];
@@ -1596,9 +2077,16 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
                 if (n == -2) [self showAlert:L(@"Espaço insuficiente", @"Not enough space", @"Sin espacio")
                                      message:[NSString stringWithFormat:L(@"Livre agora: %@", @"Free now: %@", @"Libre: %@"), s2_fmt_bytes(s2_free_disk_bytes())]];
                 else if (ok) [self showAlert:L(@"Backup restaurado", @"Backup restored", @"Copia restaurada")
-                                     message:[NSString stringWithFormat:L(@"%ld arquivos restaurados.", @"%ld files restored.", @"%ld archivos restaurados."), (long)n]];
+                                     message:cleanupWarning ?: [NSString stringWithFormat:L(@"%ld arquivos restaurados no perfil selecionado.", @"%ld files restored to the selected profile.", @"%ld archivos restaurados en el perfil seleccionado."), (long)n]];
+                else if (recoveryPath) [self showAlert:L(@"Falha ao restaurar", @"Restore failed", @"Error al restaurar")
+                                               message:[NSString stringWithFormat:L(@"Não foi possível restaurar nem devolver os saves anteriores. Eles foram mantidos em %@. Erro: %@",
+                                                                                   @"The restore failed and previous saves could not be put back. They were kept at %@. Error: %@",
+                                                                                   @"La restauración falló y no se pudieron devolver las partidas anteriores. Se conservaron en %@. Error: %@"),
+                                                        recoveryPath, operationError.localizedDescription ?: @""]];
                 else [self showAlert:L(@"Erro", @"Error", @"Error")
-                             message:L(@"Não foi possível restaurar o backup (zip inválido ou vazio). Seus saves anteriores foram preservados.", @"Could not restore backup (invalid or empty zip). Previous saves were kept.", @"No se pudo restaurar la copia. Tus partidas anteriores se conservaron.")];
+                             message:operationError.localizedDescription ?: L(@"Backup inválido ou vazio. Os saves anteriores foram preservados.",
+                                                                              @"Invalid or empty backup. Previous saves were preserved.",
+                                                                              @"Copia no válida o vacía. Las partidas anteriores se conservaron.")];
             });
         });
     }]];
@@ -1681,7 +2169,14 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
 }
 
 - (void)onBackupTapped {
-    NSString *userdata = [s2_sims_base_dir() stringByAppendingPathComponent:@"userdata"];
+    NSString *base = s2_sims_base_dir();
+    NSError *profileError = nil;
+    NSString *userdata = s2_active_userdata_dir(base, &profileError);
+    if (!userdata) {
+        [self showAlert:L(@"Perfil de saves indisponível", @"Save profile unavailable", @"Perfil de partidas no disponible")
+                message:profileError.localizedDescription];
+        return;
+    }
     unsigned long long need = s2_dir_size(userdata);
     if (s2_free_disk_bytes() < need + (64ULL * 1024 * 1024)) {
         [self showAlert:L(@"Espaço insuficiente", @"Not enough space", @"Sin espacio")
@@ -1690,25 +2185,34 @@ typedef NS_ENUM(NSInteger, S2PickerMode) {
     }
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.dateFormat = @"yyyy-MM-dd_HH-mm-ss";
-    NSString *fname = [NSString stringWithFormat:@"Sims2_Backup_%@.zip", [df stringFromDate:[NSDate date]]];
+    NSDictionary *profileIndex = s2_load_save_profile_index(base, nil);
+    NSString *activeProfileID = profileIndex[@"activeProfileID"];
+    NSString *profileName = s2_save_profile_name(profileIndex, activeProfileID) ?: @"Profile";
+    NSString *profileSlug = [profileName stringByReplacingOccurrencesOfString:@"[^A-Za-z0-9_-]+"
+                                                                    withString:@"_"
+                                                                       options:NSRegularExpressionSearch
+                                                                         range:NSMakeRange(0, profileName.length)];
+    NSString *suffix = [[NSUUID.UUID.UUIDString substringToIndex:8] lowercaseString];
+    NSString *fname = [NSString stringWithFormat:@"Sims2_%@_Backup_%@_%@.zip", profileSlug, [df stringFromDate:[NSDate date]], suffix];
     NSString *dest = [s2_backups_dir() stringByAppendingPathComponent:fname];
 
     NSURL *folderURL = [NSURL fileURLWithPath:userdata isDirectory:YES];
     NSFileCoordinator *coord = [[NSFileCoordinator alloc] init];
     __block NSError *coordErr = nil;
+    __block NSError *copyErr = nil;
     __block NSURL *zipCopy = nil;
     [coord coordinateReadingItemAtURL:folderURL
                               options:NSFileCoordinatorReadingForUploading
                                 error:&coordErr
                            byAccessor:^(NSURL * _Nonnull newURL) {
         NSFileManager *fm = [NSFileManager defaultManager];
-        [fm removeItemAtPath:dest error:nil];
-        if ([fm copyItemAtURL:newURL toURL:[NSURL fileURLWithPath:dest] error:nil]) {
+        if ([fm copyItemAtURL:newURL toURL:[NSURL fileURLWithPath:dest] error:&copyErr]) {
             zipCopy = [NSURL fileURLWithPath:dest];
         }
     }];
     if (coordErr || !zipCopy) {
-        [self showAlert:@"Backup" message:L(@"Não foi possível gerar o arquivo de backup dos saves.", @"Could not create the save backup.", @"No se pudo crear la copia.")];
+        NSError *error = coordErr ?: copyErr;
+        [self showAlert:@"Backup" message:error.localizedDescription ?: L(@"Não foi possível gerar o arquivo de backup dos saves.", @"Could not create the save backup.", @"No se pudo crear la copia.")];
         return;
     }
     [self reloadUI];

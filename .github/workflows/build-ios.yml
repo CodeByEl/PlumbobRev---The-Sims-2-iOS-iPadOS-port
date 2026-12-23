@@ -16,23 +16,43 @@ jobs:
       - name: Baixar dependencias
         shell: python3 {0}
         run: |
-          import json, os, shutil, subprocess, hashlib
+          import json, os, subprocess
           run = subprocess.check_call
           for name, d in json.load(open("dependencies.json")).items():
               if not d.get("submodule"):
                   continue
+              path = d["directory"]
+              if os.path.isdir(path) and os.listdir(path):
+                  print("Ja existe:", name)
+              else:
+                  run(["git", "clone", d["url"], path])
+                  run(["git", "-C", path, "checkout", d["revision"]])
+                  run(["git", "-C", path, "submodule", "update", "--init", "--recursive"])
+              if d.get("patch"):
+                  patch = os.path.abspath(d["patch"])
+                  check = ["git", "-C", path, "apply", "--reverse", "--check", patch]
+                  if subprocess.call(check, stderr=subprocess.DEVNULL) != 0:
+                      run(["git", "-C", path, "apply", patch])
 
       - name: ANGLE
         run: bash tools/fetch_angle_ios.sh
 
-      - name: Instalar pefile
-        run: python3 -m pip install --break-system-packages pefile
+      - name: Instalar pacotes Python
+        run: python3 -m pip install --break-system-packages pefile capstone
 
       - name: Converter o jogo para C
         run: python3 -X utf8 -B tools/lift_sims2.py
 
       - name: Compilar
         run: python3 -X utf8 -B tools/build_ios.py
+
+      - name: Musica e licencas
+        run: |
+          APP_DIR="$(find build -maxdepth 5 -name '*.app' -type d | head -n 1)"
+          test -n "$APP_DIR"
+          for f in ios/launcher_bgm.mp3 LICENSE THIRD_PARTY_NOTICES.md; do
+            if [ -f "$f" ]; then cp -f "$f" "$APP_DIR/"; else echo "::warning::Falta $f"; fi
+          done
 
       - name: Empacotar
         run: python3 -X utf8 -B tools/package_ios.py

@@ -232,6 +232,7 @@ def main():
     host_srcs = [stage_darwin_source(s, stage_dir) for s in B.host_sources() if s.name not in skip_android]
     jobs = [job(s, host_flags) for s in host_srcs]
     jobs.append(job(B.ROOT / "ios/ios_audio.c", host_flags))
+    jobs.append(job(B.ROOT / "ios/ios_game_import.c", host_flags))
     jobs.append(job(B.ROOT / "ios/ios_platform.m", objc_flags))
     
 

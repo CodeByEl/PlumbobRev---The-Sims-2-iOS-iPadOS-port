@@ -48,6 +48,25 @@ jobs:
         run: python -X utf8 -B tools/build_ios.py --jobs 2
       - name: Empacotar
         run: python -X utf8 -B tools/package_ios.py
+      - name: Musica e licencas
+        continue-on-error: true
+        run: |
+          IPA="$(find "$PWD/build" -name '*.ipa' -type f | head -n 1)"
+          test -n "$IPA"
+          TMP="$(mktemp -d)"
+          unzip -q "$IPA" 'Payload/*' -d "$TMP"
+          cd "$TMP"
+          APP="$(find Payload -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          test -n "$APP"
+          for f in ios/launcher_bgm.mp3 LICENSE THIRD_PARTY_NOTICES.md; do
+            src="$GITHUB_WORKSPACE/$f"
+            if [ -f "$src" ]; then
+              cp -f "$src" "$APP/"
+              zip -q "$IPA" "$APP/$(basename "$f")"
+            else
+              echo "::warning::Falta $f"
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ipa

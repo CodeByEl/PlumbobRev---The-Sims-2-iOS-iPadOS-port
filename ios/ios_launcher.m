@@ -1273,7 +1273,7 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
                                             fg:[UIColor whiteColor]
                                         action:@selector(refreshStatus)];
     UIButton *verifyBtn = [self makeActionBtn:L(@"Verificar integridade do game.zip", @"Verify game.zip integrity", @"Verificar integridad de game.zip")
-                                           bg:[UIColor systemGreenColor] colorWithAlphaComponent:0.30]
+                                           bg:[[UIColor systemGreenColor] colorWithAlphaComponent:0.30]
                                            fg:[UIColor whiteColor]
                                        action:@selector(onVerifyArchive)];
     UIButton *guideBtn = [self makeActionBtn:L(@"Guia de primeiro uso", @"First-time setup guide", @"Guía de primer uso")

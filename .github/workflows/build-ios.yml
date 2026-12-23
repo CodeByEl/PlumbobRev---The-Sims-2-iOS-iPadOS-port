@@ -12,40 +12,40 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-
       - name: Baixar dependencias
         shell: python3 {0}
         run: |
-          import json, os, subprocess
+          import json, os, shutil, subprocess, hashlib
           run = subprocess.check_call
           for name, d in json.load(open("dependencies.json")).items():
               if not d.get("submodule"):
                   continue
-              path = d["directory"]
-              if os.path.isdir(path) and os.listdir(path):
-                  print("Ja existe:", name)
-              else:
-                  run(["git", "clone", d["url"], path])
-                  run(["git", "-C", path, "checkout", d["revision"]])
-                  run(["git", "-C", path, "submodule", "update", "--init", "--recursive"])
-              if d.get("patch"):
-                  patch = os.path.abspath(d["patch"])
-                  check = ["git", "-C", path, "apply", "--reverse", "--check", patch]
-                  if subprocess.call(check, stderr=subprocess.DEVNULL) != 0:
-                      run(["git", "-C", path, "apply", patch])
-
+              folder = d["directory"]
+              print("==", name, d["revision"], flush=True)
+              shutil.rmtree(folder, ignore_errors=True)
+              run(["git", "clone", d["url"], folder])
+              run(["git", "-C", folder, "checkout", d["revision"]])
+              run(["git", "-C", folder, "submodule", "update", "--init", "--recursive"])
+              if "patch" in d:
+                  run(["git", "-C", folder, "apply", "--ignore-whitespace", os.path.abspath(d["patch"])])
+              for f, h in d.get("patched_files", {}).items():
+                  got = hashlib.sha256(open(os.path.join(folder, f), "rb").read()).hexdigest()
+                  print(f, "OK" if got.startswith(h) else "DIFERENTE " + got)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Preparar
+        run: |
+          pip install -r requirements.txt
+          cp port.example.json port.json
+          mkdir -p original
+          gh release download jogo -R "$GITHUB_REPOSITORY" -D original -p Sims2EP9.exe -p ijl15.dll
       - name: ANGLE
         run: bash tools/fetch_angle_ios.sh
-
-      - name: Instalar pacotes Python
-        run: python3 -m pip install --break-system-packages pefile capstone
-
       - name: Converter o jogo para C
-        run: python3 -X utf8 -B tools/lift_sims2.py
-
+        run: python -X utf8 -B tools/lift_sims2.py --jobs 3
       - name: Compilar
-        run: python3 -X utf8 -B tools/build_ios.py
-
+        run: python -X utf8 -B tools/build_ios.py --jobs 2
       - name: Musica e licencas
         run: |
           APP_DIR="$(find build -maxdepth 5 -name '*.app' -type d | head -n 1)"
@@ -53,12 +53,9 @@ jobs:
           for f in ios/launcher_bgm.mp3 LICENSE THIRD_PARTY_NOTICES.md; do
             if [ -f "$f" ]; then cp -f "$f" "$APP_DIR/"; else echo "::warning::Falta $f"; fi
           done
-
       - name: Empacotar
-        run: python3 -X utf8 -B tools/package_ios.py
-
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
+        run: python -X utf8 -B tools/package_ios.py
+      - uses: actions/upload-artifact@v4
         with:
-          name: The-Sims-2-iOS-IPA
-          path: build/ios-arm64/The_Sims_2_iOS_Lite_v1.0.0.ipa
+          name: ipa
+          path: build/ios-arm64/*.ipa

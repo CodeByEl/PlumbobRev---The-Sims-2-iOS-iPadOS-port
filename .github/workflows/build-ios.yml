@@ -46,13 +46,6 @@ jobs:
         run: python -X utf8 -B tools/lift_sims2.py --jobs 3
       - name: Compilar
         run: python -X utf8 -B tools/build_ios.py --jobs 2
-      - name: Musica e licencas
-        run: |
-          APP_DIR="$(find build -maxdepth 5 -name '*.app' -type d | head -n 1)"
-          test -n "$APP_DIR"
-          for f in ios/launcher_bgm.mp3 LICENSE THIRD_PARTY_NOTICES.md; do
-            if [ -f "$f" ]; then cp -f "$f" "$APP_DIR/"; else echo "::warning::Falta $f"; fi
-          done
       - name: Empacotar
         run: python -X utf8 -B tools/package_ios.py
       - uses: actions/upload-artifact@v4

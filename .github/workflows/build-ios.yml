@@ -22,36 +22,20 @@ jobs:
               if not d.get("submodule"):
                   continue
 
-      # <<< COLE AQUI OS SEUS STEPS ORIGINAIS DE COMPILAÇÃO / BUILD DO .APP E .IPA >>>
+      - name: ANGLE
+        run: bash tools/fetch_angle_ios.sh
 
-      - name: Empacotar música e licenças no .app
-        shell: bash
-        run: |
-          set -euo pipefail
-          APP_DIR="$(find build -maxdepth 5 -name '*.app' -type d | head -n 1)"
-          test -n "$APP_DIR"
+      - name: Converter o jogo para C
+        run: python3 -X utf8 -B tools/lift_sims2.py
 
-          for src in "ios/launcher_bgm.mp3" "LICENSE" "THIRD_PARTY_NOTICES.md"; do
-            if [ -f "$src" ]; then
-              cp -f "$src" "$APP_DIR/$(basename "$src")"
-            fi
-          done
+      - name: Compilar
+        run: python3 -X utf8 -B tools/build_ios.py
 
-          ls -la "$APP_DIR" | grep -E 'launcher_bgm\.mp3|LICENSE|THIRD_PARTY_NOTICES\.md' || true
+      - name: Empacotar
+        run: python3 -X utf8 -B tools/package_ios.py
 
-          IPA_PATH="$(find build -maxdepth 5 -name '*.ipa' -type f | head -n 1 || true)"
-          if [ -n "$IPA_PATH" ]; then
-            STAGE_DIR="$(mktemp -d)"
-            unzip -q "$IPA_PATH" -d "$STAGE_DIR"
-            IPA_APP="$(find "$STAGE_DIR/Payload" -maxdepth 1 -name '*.app' -type d | head -n 1)"
-            for src in "ios/launcher_bgm.mp3" "LICENSE" "THIRD_PARTY_NOTICES.md"; do
-              if [ -f "$src" ]; then
-                cp -f "$src" "$IPA_APP/$(basename "$src")"
-              fi
-            done
-            (cd "$STAGE_DIR" && zip -qr "$(pwd)/repacked.ipa" Payload)
-            mv -f "$STAGE_DIR/repacked.ipa" "$IPA_PATH"
-            rm -rf "$STAGE_DIR"
-          fi
-
-      # <<< MANTENHA AQUI O SEU STEP DE upload-artifact DO .IPA >>>
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: The-Sims-2-iOS-IPA
+          path: build/ios-arm64/The_Sims_2_iOS_Lite_v1.0.0.ipa

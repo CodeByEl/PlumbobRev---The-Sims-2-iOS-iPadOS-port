@@ -35,6 +35,10 @@ def main():
         if src.is_file():
             shutil.copy2(src, app_dir / dst_name)
 
+    version = os.environ.get("PLUMBOBREV_VERSION", "2.0.1").strip()
+    major, minor, patch = (version.split(".") + ["0", "0"])[:3]
+    build = "%d%02d%02d" % (int(major), int(minor), int(patch))
+
     info = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleExecutable": "Sims2",
@@ -43,8 +47,9 @@ def main():
         "CFBundleName": "The Sims 2",
         "CFBundleDisplayName": "The Sims 2",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.5.0",
-        "CFBundleVersion": "1",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": build,
+        "CFBundleLocalizations": ["en", "pt-BR", "es"],
         "LSRequiresIPhoneOS": True,
         "MinimumOSVersion": "15.0",
         "UIDeviceFamily": list([1, 2]),

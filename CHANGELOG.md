@@ -10,7 +10,23 @@
 - Zero-extraction `game.zip` + `game.zmi` mounting and ASTC 4x4 texture cache support.
 - iPadOS Game Mode (`GCSupportsGameMode`), Game app category, custom app icon, and clean `The_Sims_2_iOS_Lite_v1.0.0.ipa` packaging without bundled EA binaries.
 
-## PlumbobRev project improvements (2026-12-21 onward)
+## v2.0.1 — PlumbobRev (2026-12-23)
+
+### Added
+- **Version in the launcher:** the Home signature card now shows `PlumbobRev v2.0.1 · build 20001`, read from the bundle, so a build can be identified without guessing.
+- **Delete save:** a destructive "Excluir save do perfil ativo" action in the saves card. It asks for confirmation, states the profile name and the size that will be erased, and reminds you to back up first. Language and disabled-pack choices are kept.
+- **Expansion needs a new save:** the Expansions tab and the pack import result now warn that the game records which packs a save uses when the save is created, so a newly enabled pack only applies to a new save or neighborhood.
+- **In-game HUD:** `🏠` leaves the game (asks for confirmation, then warns that the game was not saved and offers "Salvar e sair", "Sair sem salvar" or Cancel), `💾` updates the save snapshot, and `📖` opens the key reference sheet with the same groups the launcher shows.
+
+### Changed
+- **"Verificar arquivos novamente" answers back:** it used to only refresh the labels. It now shows a report with each required file and its size, the packs in the index, the packs installed as loose folders, the free space and the final verdict.
+- **HUD cleanup:** the wall-visibility button was removed — it sent `HOME`, which has no binding in the game. The remaining buttons (`🎥` orbit, `↻` rotate, `⏸` pause, `1x`/`2x`/`3x`, `⌨️` keyboard, `👁` hide) all map to working shortcuts.
+- **Version metadata:** `CFBundleShortVersionString` moved from `0.5.0` to `2.0.1` with `CFBundleVersion` derived from it (`MAJOR*10000 + MINOR*100 + PATCH`) and a `PLUMBOBREV_VERSION` override for CI. `CFBundleLocalizations` now declares `en`, `pt-BR` and `es`.
+
+### Notes
+- The save snapshot copies what the game has already written to disk. Progress that only exists in memory still requires the game's own Save.
+
+## v2.0.0 — PlumbobRev (2026-12-21 onward)
 
 Compared with the Wahadinho port at the shared base commit [`609fe1c`](https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS/commit/609fe1c854), this repository adds or improves:
 

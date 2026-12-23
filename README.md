@@ -18,10 +18,11 @@ PlumbobRev adds a native game launcher, on-device file and save management, name
 
 - **Native launcher:** Guided setup, game-file import and checks, progress and status messages, and a play button.
 - **Game file management:** Imports the required game archives and executable files into the expected locations.
-- **Expansion management:** Imports and removes supported expansion and stuff packs, with extraction progress and free-space checks.
+- **Expansion management:** Imports and removes supported expansion and stuff packs, with extraction progress, free-space checks, and rollback of the previous installation if the copy fails. A pack archive is accepted in more than one layout (see below) and is never rejected because of where its core package sits.
 - **Save management:** Creates, shares, restores, and removes backups of user data.
 - **Save profiles:** Create named profiles with either empty saves or a copy of the active profile, then switch between them without overwriting existing saves. Existing saves stay in the default profile; backups and restores use the selected profile.
 - **Touch and pointer refinements:** Improves game-view input handling for touch, physical keyboards, trackpads, and mouse pointers.
+- **Controls reference:** The launcher's settings list the game's own shortcuts, grouped by device (touch, mouse and trackpad) and by context (camera, cameraman mode, live mode, buy and build, text and console), so the keyboard stops being guesswork.
 - **Placement controls:** On-screen controls for adjusting placement height, rotating, confirming, and cancelling.
 - **Performance diagnostics:** An optional live FPS counter in the game's upper-left corner, plus optional FPS, memory, and thermal reporting in `perf.log`.
 - **Render resolution:** Choose native resolution or 75%, 50%, and 25% render scale in launcher settings. The selection applies the next time the game starts.
@@ -74,6 +75,22 @@ A physical keyboard is forwarded to the game unchanged, so the game's own shortc
 
 Pause and speed stay on the in-game time buttons.
 
+### In-game HUD
+
+The toolbar in the top-right corner keeps only buttons that map to working game shortcuts:
+
+| Button | Action |
+| :---: | :--- |
+| 🎥 | Toggle one-finger camera orbit and tilt |
+| ↻ | Rotate the camera (`,`) |
+| ⏸ | Pause (`P`) |
+| 1x / 2x / 3x | Game speed (`1`, `2`, `3`) |
+| ⌨️ | Switch the iPad keyboard on and off |
+| 💾 | Update the save snapshot (copies what the game already wrote to disk into Backups) |
+| 📖 | Key reference sheet |
+| 🏠 | Leave the game: confirms, warns that the game was not saved, then offers save-and-leave or leave-without-saving |
+| 👁 | Hide the toolbar |
+
 ## Using the launcher
 
 1. Install an IPA built from this repository using a supported sideloading tool.
@@ -84,7 +101,23 @@ Pause and speed stay on the in-game time buttons.
 4. Review the summary the launcher shows (packs found, size to unpack, binaries detected) and confirm.
 5. Follow the progress, then choose **Play**.
 
-The launcher inspects the ZIP, checks the layout (base game and EP9 are required), writes `game.zip` and its `game.zmi` index in the locations the port expects, and installs `Sims2EP9.exe` and `ijl15.dll` into `Sims2/runtime` when the ZIP carries them. Files that are already stored keep their offsets, so an uncompressed archive is indexed without being copied; compressed entries are unpacked into the same file, which needs free space equal to their uncompressed size. Select `game.zip`, `game.zmi`, `Sims2EP9.exe` and `ijl15.dll` together instead when you already have the prepared files. **Verify game.zip integrity** re-checks the installed pair at any time. Use the **Expansions** section to import a ZIP containing complete supported `EPx`/`SPx` folders, including a valid `TSData/Res/Objects.package`; incomplete archives are rejected instead of being shown as installed. In **Saves**, create an empty profile or copy the active profile, then select the profile to use on the next game launch. Existing saves are kept in the default profile. Backups and restores apply to the selected profile. The launcher also provides language preferences and an optional performance-log switch.
+The launcher inspects the ZIP, checks the layout (base game and EP9 are required), writes `game.zip` and its `game.zmi` index in the locations the port expects, and installs `Sims2EP9.exe` and `ijl15.dll` into `Sims2/runtime` when the ZIP carries them. Files that are already stored keep their offsets, so an uncompressed archive is indexed without being copied; compressed entries are unpacked into the same file, which needs free space equal to their uncompressed size. Select `game.zip`, `game.zmi`, `Sims2EP9.exe` and `ijl15.dll` together instead when you already have the prepared files. **Verify game.zip integrity** re-checks the installed pair at any time.
+
+### Importing expansions
+
+Use the **Expansions** section to import a supported `EPx`/`SPx` folder packed as a `.zip`. Three layouts are accepted:
+
+| Archive | Contents |
+| :--- | :--- |
+| `EP7.zip` | `EP7/TSData/...` (the recommended one) |
+| `EP7.zip` | `EP7/EP7/TSData/...` — a duplicated wrapper folder is flattened |
+| `EP7.zip` | `TSData/...` at the root — the archive name supplies the pack code |
+
+The pack is installed into `Sims2/game/EPx`. Every `.package` file with a `DBPF` signature under `TSData` confirms the content; when none is found the archive is still installed and the alert warns about what it contained, instead of rejecting the import. Import one archive per pack: the same pack appearing in two selected archives is refused, and a failed copy restores the previous installation.
+
+### Saves
+
+In **Saves**, create an empty profile or copy the active profile, then select the profile to use on the next game launch. Existing saves are kept in the default profile. Backups and restores apply to the selected profile. The launcher also provides language preferences and an optional performance-log switch.
 
 To access app documents through Files, launch the app once and open **Files → On My iPad → The Sims 2**. Startup and runtime diagnostics are written to `Sims2/boot.log`; performance data is written to `Sims2/perf.log` when logging is enabled.
 

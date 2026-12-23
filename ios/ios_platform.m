@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -340,6 +341,124 @@ static BOOL s2_is_navigation_or_mod_vk(uint32_t vk) {
     return NO;
 }
 
+/* ---- HUD do jogo: snapshot de save, idioma e textos ---- */
+
+static NSString *s2p_base_dir(void) {
+    NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return [doc stringByAppendingPathComponent:@"Sims2"];
+}
+
+static NSString *s2p_text(NSString *pt, NSString *en, NSString *es) {
+    NSString *userdata = s2_active_userdata_dir(s2p_base_dir(), nil);
+    NSString *value = [NSString stringWithContentsOfFile:[userdata stringByAppendingPathComponent:@"language.txt"]
+                                                encoding:NSUTF8StringEncoding error:nil];
+    value = [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if ([value hasPrefix:@"english"]) return en;
+    if ([value hasPrefix:@"spanish"]) return es;
+    return pt;
+}
+
+static unsigned long long s2p_path_size(NSString *path) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDirectory = NO;
+    if (![fm fileExistsAtPath:path isDirectory:&isDirectory]) return 0;
+    if (!isDirectory) return [[fm attributesOfItemAtPath:path error:nil][NSFileSize] unsignedLongLongValue];
+    unsigned long long total = 0;
+    for (NSString *child in [fm enumeratorAtPath:path])
+        total += [[fm attributesOfItemAtPath:[path stringByAppendingPathComponent:child] error:nil][NSFileSize] unsignedLongLongValue];
+    return total;
+}
+
+static NSString *s2p_fmt_bytes(unsigned long long bytes) {
+    NSByteCountFormatter *formatter = [[NSByteCountFormatter alloc] init];
+    formatter.countStyle = NSByteCountFormatterCountStyleFile;
+    return [formatter stringFromByteCount:(long long)bytes];
+}
+
+// Copia a pasta do perfil ativo para backups/. O jogo grava no disco quando salva,
+// entao o snapshot guarda exatamente o estado que ja esta gravado.
+static NSString *s2p_snapshot_save(NSString *label, NSError **error) {
+    NSString *base = s2p_base_dir();
+    NSError *profileError = nil;
+    NSString *userdata = s2_active_userdata_dir(base, &profileError);
+    if (!userdata) {
+        if (error) *error = profileError;
+        return nil;
+    }
+    NSString *backups = [base stringByAppendingPathComponent:@"backups"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:backups withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"yyyy-MM-dd_HH-mm-ss";
+    NSString *name = [NSString stringWithFormat:@"Sims2_%@_%@.zip", label, [formatter stringFromDate:[NSDate date]]];
+    NSString *destination = [backups stringByAppendingPathComponent:name];
+
+    NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] init];
+    __block NSError *coordinatorError = nil;
+    __block NSError *copyError = nil;
+    __block BOOL copied = NO;
+    [coordinator coordinateReadingItemAtURL:[NSURL fileURLWithPath:userdata isDirectory:YES]
+                                    options:NSFileCoordinatorReadingForUploading
+                                      error:&coordinatorError
+                                 byAccessor:^(NSURL *newURL) {
+        copied = [[NSFileManager defaultManager] copyItemAtURL:newURL
+                                                        toURL:[NSURL fileURLWithPath:destination]
+                                                        error:&copyError];
+    }];
+    if (!copied) {
+        if (error) *error = coordinatorError ?: copyError;
+        return nil;
+    }
+    return destination;
+}
+
+static NSString *s2p_keys_text(void) {
+    NSMutableString *text = [NSMutableString string];
+    void (^group)(NSString *) = ^(NSString *title) {
+        [text appendFormat:@"\n%@\n", title];
+    };
+    void (^row)(NSString *, NSString *) = ^(NSString *keys, NSString *action) {
+        [text appendFormat:@"  %-16@ %@\n", keys, action];
+    };
+    group(s2p_text(@"TOQUE", @"TOUCH", @"TÁCTIL"));
+    row(s2p_text(@"1 toque", @"1 tap", @"1 toque"), s2p_text(@"Clicar", @"Click", @"Clic"));
+    row(s2p_text(@"Arrastar", @"Drag", @"Arrastrar"), s2p_text(@"Mover a câmera", @"Move the camera", @"Mover la cámara"));
+    row(s2p_text(@"Segurar e arrastar", @"Hold and drag", @"Mantener y arrastrar"), s2p_text(@"Usar ferramentas", @"Use tools", @"Usar herramientas"));
+    row(s2p_text(@"Pinça", @"Pinch", @"Pellizcar"), s2p_text(@"Zoom", @"Zoom", @"Zoom"));
+    row(s2p_text(@"2 dedos girando", @"2-finger twist", @"2 dedos girando"), s2p_text(@"Girar a câmera", @"Rotate the camera", @"Girar la cámara"));
+    row(s2p_text(@"Toque rápido, 2 dedos", @"2-finger quick tap", @"Toque rápido, 2 dedos"), s2p_text(@"Clique direito", @"Right click", @"Clic derecho"));
+    row(s2p_text(@"3 dedos", @"3 fingers", @"3 dedos"), s2p_text(@"Girar ou inclinar a câmera", @"Rotate or tilt the camera", @"Girar o inclinar la cámara"));
+    group(s2p_text(@"TECLADO — CÂMERA", @"KEYBOARD — CAMERA", @"TECLADO — CÁMARA"));
+    row(@",  .", s2p_text(@"Girar a câmera", @"Rotate the camera", @"Girar la cámara"));
+    row(@"+  -", s2p_text(@"Zoom (aproximar e afastar)", @"Zoom in and out", @"Zoom (acercar y alejar)"));
+    row(@"Ctrl + clique", s2p_text(@"Girar e inclinar", @"Rotate and tilt", @"Girar e inclinar"));
+    row(@"Enter", s2p_text(@"Centralizar no Sim", @"Focus the selected Sim", @"Centrar en el Sim"));
+    group(s2p_text(@"TECLADO — CINEGRAFISTA", @"KEYBOARD — CAMERAMAN MODE", @"TECLADO — MODO CÁMARA"));
+    row(@"Tab", s2p_text(@"Entrar ou sair do modo", @"Enter or leave the mode", @"Entrar o salir del modo"));
+    row(@"W A S D", s2p_text(@"Mover a câmera", @"Move the camera", @"Mover la cámara"));
+    row(@"Q  E", s2p_text(@"Descer e subir a câmera", @"Lower and raise the camera", @"Bajar y subir la cámara"));
+    group(s2p_text(@"TECLADO — VIDA", @"KEYBOARD — LIVE MODE", @"TECLADO — VIDA"));
+    row(@"Espaço", s2p_text(@"Próximo Sim", @"Next Sim", @"Siguiente Sim"));
+    row(@"F5", s2p_text(@"Opções do jogo", @"Game options", @"Opciones del juego"));
+    row(@"Esc", s2p_text(@"Fechar menus e cancelar", @"Close menus and cancel", @"Cerrar menús y cancelar"));
+    group(s2p_text(@"TECLADO — COMPRAR E CONSTRUIR", @"KEYBOARD — BUY AND BUILD", @"TECLADO — COMPRAR Y CONSTRUIR"));
+    row(@"H", s2p_text(@"Ferramenta mão", @"Hand tool", @"Herramienta mano"));
+    row(@"E", s2p_text(@"Conta-gotas", @"Eyedropper", @"Cuentagotas"));
+    row(@"R", s2p_text(@"Design / recolorir", @"Design / recolour", @"Diseño / recolorear"));
+    row(@"T", s2p_text(@"Vista de cima", @"Top-down view", @"Vista superior"));
+    row(@"G", s2p_text(@"Ângulo de 45°", @"45 degree angle", @"Ángulo de 45°"));
+    row(@"<  >", s2p_text(@"Girar o objeto em 45°", @"Rotate the object 45°", @"Girar el objeto 45°"));
+    row(@"Ctrl+Z / Ctrl+Y", s2p_text(@"Desfazer e refazer", @"Undo and redo", @"Deshacer y rehacer"));
+    group(s2p_text(@"TECLADO — TEXTO E CONSOLE", @"KEYBOARD — TEXT AND CONSOLE", @"TECLADO — TEXTO Y CONSOLA"));
+    row(@"A–Z 0–9", s2p_text(@"Digitar nas caixas de texto", @"Type in text fields", @"Escribir en los campos"));
+    row(@"Enter", s2p_text(@"Confirmar", @"Confirm", @"Confirmar"));
+    row(@"Backspace", s2p_text(@"Apagar texto", @"Delete text", @"Borrar texto"));
+    row(@"Ctrl+Shift+C", s2p_text(@"Console de cheats", @"Cheat console", @"Consola de trucos"));
+    [text appendFormat:@"\n%@\n", s2p_text(@"Pausa e velocidade ficam nos botões de tempo da tela do jogo.",
+                                           @"Pause and speed stay on the in-game time buttons.",
+                                           @"La pausa y la velocidad siguen en los botones de tiempo del juego.")];
+    return text;
+}
+
 #import "ios_metal_view.m"
 
 @interface Sims2ViewController : UIViewController <UIGestureRecognizerDelegate>
@@ -429,13 +548,15 @@ static BOOL s2_is_navigation_or_mod_vk(uint32_t vk) {
     self.orbitBtn = [self makeHudBtn:@"🎥" tag:9];
     NSArray *items = @[
         self.orbitBtn,
-        [self makeHudBtn:@"🧱" tag:1], [self makeHudBtn:@"↻" tag:2], [self makeHudBtn:@"⏸" tag:3],
+        [self makeHudBtn:@"↻" tag:2], [self makeHudBtn:@"⏸" tag:3],
         [self makeHudBtn:@"1x" tag:4], [self makeHudBtn:@"2x" tag:5], [self makeHudBtn:@"3x" tag:6],
-        [self makeHudBtn:@"⌨️" tag:7], [self makeHudBtn:@"👁" tag:8],
+        [self makeHudBtn:@"⌨️" tag:7], [self makeHudBtn:@"💾" tag:10],
+        [self makeHudBtn:@"📖" tag:11], [self makeHudBtn:@"🏠" tag:12],
+        [self makeHudBtn:@"👁" tag:8],
     ];
     self.toolbar = [[UIStackView alloc] initWithArrangedSubviews:items];
     self.toolbar.axis = UILayoutConstraintAxisHorizontal;
-    self.toolbar.spacing = 6;
+    self.toolbar.spacing = 4;
     self.toolbar.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.toolbar];
     [NSLayoutConstraint activateConstraints:@[
@@ -655,10 +776,132 @@ static BOOL s2_is_navigation_or_mod_vk(uint32_t vk) {
     [(Sims2MetalView *)self.view adjustPlacementHeight:-1];
 }
 
+- (void)showHudAlert:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)onSaveSnapshot {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        NSString *path = s2p_snapshot_save(@"Save", &error);
+        unsigned long long size = path ? s2p_path_size(path) : 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!path) {
+                [self showHudAlert:s2p_text(@"Não deu para salvar", @"Could not save", @"No se pudo guardar")
+                           message:error.localizedDescription ?: @"-"];
+                return;
+            }
+            [self showHudAlert:s2p_text(@"Save atualizado", @"Save updated", @"Partida actualizada")
+                       message:[NSString stringWithFormat:
+                                s2p_text(@"Snapshot criado: %@ (%@).\n\nEle guarda o estado que o jogo já gravou no disco e aparece em Backups, na aba inicial do launcher. O que o jogo ainda não gravou continua só na memória: para gravar o lote atual, use o Salvar do menu do jogo.",
+                                         @"Snapshot created: %@ (%@).\n\nIt holds the state the game already wrote to disk and shows up under Backups on the launcher Home tab. Whatever the game has not written yet lives only in memory: to write the current lot, use the game's own Save.",
+                                         @"Copia creada: %@ (%@).\n\nGuarda el estado que el juego ya escribió al disco y aparece en Copias, en la pestaña inicial del launcher. Lo que el juego aún no escribió sigue solo en memoria: para guardar el solar actual, usa el Guardar del juego."),
+                                path.lastPathComponent, s2p_fmt_bytes(size)]];
+        });
+    });
+}
+
+- (void)onShowKeyReference {
+    UIViewController *controller = [[UIViewController alloc] init];
+    controller.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.09 blue:0.17 alpha:1.0];
+    controller.title = s2p_text(@"Teclas e controles", @"Keys and controls", @"Teclas y controles");
+    UITextView *textView = [[UITextView alloc] initWithFrame:controller.view.bounds];
+    textView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    textView.editable = NO;
+    textView.backgroundColor = UIColor.clearColor;
+    textView.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.92];
+    textView.font = [UIFont monospacedSystemFontOfSize:12.5 weight:UIFontWeightRegular];
+    textView.textContainerInset = UIEdgeInsetsMake(16, 16, 32, 16);
+    textView.text = s2p_keys_text();
+    [controller.view addSubview:textView];
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:controller];
+    navigation.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    controller.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonItemStyleDone
+                                                      target:self
+                                                      action:@selector(dismissKeyReference)];
+    [self presentViewController:navigation animated:YES completion:nil];
+}
+
+- (void)dismissKeyReference {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)onQuitToLauncher {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:s2p_text(@"Sair do jogo", @"Leave the game", @"Salir del juego")
+                                                                  message:s2p_text(@"Você quer sair agora e voltar para o launcher?", @"Do you want to leave now and go back to the launcher?", @"¿Quieres salir ahora y volver al launcher?")
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Cancelar", @"Cancel", @"Cancelar")
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    __weak Sims2ViewController *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Sair", @"Leave", @"Salir")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        [weakSelf askAboutUnsavedProgress];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)askAboutUnsavedProgress {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:s2p_text(@"O jogo não foi salvo", @"The game was not saved", @"El juego no se guardó")
+                                                                  message:s2p_text(@"O que você fez desde o último salvamento em jogo será perdido. Quer atualizar o save antes de sair?",
+                                                                                   @"Whatever you did since the last in-game save will be lost. Do you want to update the save before leaving?",
+                                                                                   @"Lo que hiciste desde el último guardado en el juego se perderá. ¿Quieres actualizar la partida antes de salir?")
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Cancelar", @"Cancel", @"Cancelar")
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    __weak Sims2ViewController *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Sair sem salvar", @"Leave without saving", @"Salir sin guardar")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        [weakSelf finishQuitWithSnapshot:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Salvar e sair", @"Save and leave", @"Guardar y salir")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSError *error = nil;
+            NSString *path = s2p_snapshot_save(@"Exit", &error);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf finishQuitWithSnapshot:path ?: @""];
+            });
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)finishQuitWithSnapshot:(NSString *)snapshotPath {
+    NSString *message = snapshotPath.length > 0
+        ? [NSString stringWithFormat:
+            s2p_text(@"Save atualizado: %@.\n\nO app vai fechar agora. Abra ele de novo para voltar ao launcher.",
+                     @"Save updated: %@.\n\nThe app closes now. Open it again to get back to the launcher.",
+                     @"Partida actualizada: %@.\n\nLa app se cerrará ahora. Ábrela de nuevo para volver al launcher."),
+            snapshotPath.lastPathComponent]
+        : s2p_text(@"Saindo sem salvar.\n\nO app vai fechar agora. Abra ele de novo para voltar ao launcher.",
+                   @"Leaving without saving.\n\nThe app closes now. Open it again to get back to the launcher.",
+                   @"Saliendo sin guardar.\n\nLa app se cerrará ahora. Ábrela de nuevo para volver al launcher.");
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:s2p_text(@"Fechando o jogo", @"Closing the game", @"Cerrando el juego")
+                                                                  message:message
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Fechar", @"Close", @"Cerrar")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        exit(0);
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)onHudBtn:(UIButton *)sender {
     Sims2MetalView *v = (Sims2MetalView *)self.view;
     switch (sender.tag) {
-        case 1: pulse_key(0x24); break;
         case 2: pulse_key(0xBE); break;
         case 3: pulse_key('P'); break;
         case 4: pulse_key('1'); break;
@@ -676,6 +919,9 @@ static BOOL s2_is_navigation_or_mod_vk(uint32_t vk) {
         case 8:
             for (UIView *sub in self.toolbar.arrangedSubviews) { if (sub != sender) sub.hidden = !sub.hidden; }
             break;
+        case 10: [self onSaveSnapshot]; break;
+        case 11: [self onShowKeyReference]; break;
+        case 12: [self onQuitToLauncher]; break;
         case 9:
             v.cameraOrbitMode = !v.cameraOrbitMode;
             sender.backgroundColor = v.cameraOrbitMode

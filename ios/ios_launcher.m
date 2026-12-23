@@ -1476,7 +1476,7 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     UIButton *refreshBtn = [self makeActionBtn:L(@"Verificar arquivos novamente", @"Check files again", @"Verificar archivos de nuevo")
                                             bg:[[UIColor whiteColor] colorWithAlphaComponent:0.12]
                                             fg:[UIColor whiteColor]
-                                        action:@selector(refreshStatus)];
+                                        action:@selector(onRecheckFiles)];
     UIButton *verifyBtn = [self makeActionBtn:L(@"Verificar integridade do game.zip", @"Verify game.zip integrity", @"Verificar integridad de game.zip")
                                            bg:[[UIColor systemGreenColor] colorWithAlphaComponent:0.30]
                                            fg:[UIColor whiteColor]
@@ -1625,6 +1625,15 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
                                          bg:[UIColor colorWithRed:0.20 green:0.42 blue:0.82 alpha:1.0]
                                          fg:[UIColor whiteColor]
                                      action:@selector(onImportPackTapped)]];
+    UILabel *packNewSaveWarn = [[UILabel alloc] init];
+    packNewSaveWarn.text = L(@"Atenção: a expansão só entra em partida NOVA. O jogo grava quais packs cada save usa na hora em que ele é criado — ative o pack, crie um save (ou uma vizinhança) novo e jogue por ele. Save antigo continua rodando sem o pack.",
+                             @"Heads-up: an expansion only applies to a NEW save. The game records which packs a save uses when the save is created — enable the pack, create a new save (or neighborhood) and play that one. An existing save keeps running without the pack.",
+                             @"Aviso: la expansión solo entra en una partida NUEVA. El juego guarda qué packs usa cada partida al crearla — activa el pack, crea una partida (o vecindario) nuevo y juega con ella. Una partida antigua sigue sin el pack.");
+    packNewSaveWarn.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    packNewSaveWarn.textColor = [UIColor colorWithRed:1.0 green:0.82 blue:0.40 alpha:1.0];
+    packNewSaveWarn.numberOfLines = 0;
+    [expViews addObject:packNewSaveWarn];
+
     UILabel *expNote = [[UILabel alloc] init];
     expNote.text = L(@"EP9 é obrigatório para iniciar o jogo. A lixeira remove expansões instaladas como pasta solta (as que estão dentro do game.zip podem ser desativadas pelo botão). Lista salva em Sims2/disabled_packs.txt.",
                      @"EP9 is required to start the game. Trash removes loose expansion folders (packs inside game.zip can be toggled off). Saved to Sims2/disabled_packs.txt.",
@@ -1732,6 +1741,10 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
                                           bg:[UIColor colorWithRed:0.20 green:0.42 blue:0.82 alpha:1.0]
                                           fg:[UIColor whiteColor]
                                       action:@selector(onRestoreBackupPickerTapped)]];
+    [saveViews addObject:[self makeActionBtn:L(@"Excluir save do perfil ativo", @"Delete active profile save", @"Eliminar partida del perfil activo")
+                                          bg:[UIColor colorWithRed:0.58 green:0.16 blue:0.16 alpha:1.0]
+                                          fg:[UIColor whiteColor]
+                                      action:@selector(onDeleteSaveTapped)]];
 
     UILabel *listTitle = [[UILabel alloc] init];
     listTitle.text = L(@"Backups salvos no app:", @"Saved backups:", @"Copias guardadas:");
@@ -1915,11 +1928,17 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     [ctrlStack addArrangedSubview:ctrlNote];
     [root addArrangedSubview:[self makeCard:L(@"CONTROLES", @"CONTROLS", @"CONTROLES") content:@[ctrlStack]]];
 
-    // Card 8: assinatura (aba Início)
+    // Card 8: assinatura e versao (aba Início)
+    NSString *shortVersion = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
+    NSString *buildNumber = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
     UILabel *madeBy = [self makeBodyLabel:@"Made by CodeByEl" size:14 weight:UIFontWeightSemibold
                                     color:[[UIColor whiteColor] colorWithAlphaComponent:0.72]
                               lineSpacing:0 alignment:NSTextAlignmentCenter];
-    [root addArrangedSubview:[self makeCard:@"" content:@[madeBy]]];
+    UILabel *versionLine = [self makeBodyLabel:[NSString stringWithFormat:@"PlumbobRev v%@ · build %@", shortVersion, buildNumber]
+                                         size:12 weight:UIFontWeightRegular
+                                        color:[[UIColor whiteColor] colorWithAlphaComponent:0.50]
+                                  lineSpacing:0 alignment:NSTextAlignmentCenter];
+    [root addArrangedSubview:[self makeCard:@"" content:@[madeBy, versionLine]]];
 
     NSMutableArray<UIView *> *cards = [NSMutableArray array];
     for (UIView *v in root.arrangedSubviews) if ([v.subviews.firstObject isKindOfClass:UIVisualEffectView.class]) [cards addObject:v];
@@ -2092,6 +2111,51 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
         self.statusBanner.text = L(@"Faltam arquivos do jogo. Importe acima ou veja o Guia de primeiro uso.", @"Game files are missing. Import above or check the First-time guide.", @"Faltan archivos. Impórtalos o abre la Guía.");
         self.statusBanner.textColor = [UIColor colorWithRed:1.0 green:0.78 blue:0.35 alpha:1.0];
     }
+}
+
+- (NSString *)filesReportText {
+    NSDictionary<NSString *, NSNumber *> *st = nil;
+    BOOL ready = s2_required_files_ready(&st);
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *baseDir = s2_sims_base_dir();
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *name in @[@"game.zip", @"game.zmi", @"Sims2EP9.exe", @"ijl15.dll"]) {
+        BOOL ok = st[name].boolValue;
+        NSString *path = nil;
+        if (![name hasSuffix:@".exe"] && ![name hasSuffix:@".dll"]) {
+            path = [baseDir stringByAppendingPathComponent:name];
+            if (![fm fileExistsAtPath:path])
+                path = [[baseDir stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:name];
+        } else {
+            path = [[baseDir stringByAppendingPathComponent:@"runtime"] stringByAppendingPathComponent:name];
+        }
+        NSString *size = [fm fileExistsAtPath:path]
+            ? [NSString stringWithFormat:@" — %@", s2_fmt_bytes(s2_dir_size(path))] : @"";
+        [lines addObject:[NSString stringWithFormat:@"%@ %@%@", ok ? @"✓" : @"✗", name, size]];
+    }
+    NSString *zmiPath = [baseDir stringByAppendingPathComponent:@"game.zmi"];
+    if (![fm fileExistsAtPath:zmiPath])
+        zmiPath = [[baseDir stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zmi"];
+    NSArray<NSString *> *indexPacks = [fm fileExistsAtPath:zmiPath] ? s2_zmi_pack_codes(zmiPath) : @[];
+    NSMutableArray<NSString *> *loose = [NSMutableArray array];
+    for (NSString *code in @[@"EP1",@"EP2",@"EP3",@"EP4",@"EP5",@"EP6",@"EP7",@"EP8",@"SP1",@"SP2",@"SP4",@"SP5",@"SP6",@"SP7",@"SP8"])
+        if (s2_pack_loose_dir(code)) [loose addObject:code];
+    [lines addObject:@""];
+    [lines addObject:[NSString stringWithFormat:L(@"Packs no índice: %@", @"Packs in the index: %@", @"Packs en el índice: %@"),
+                      indexPacks.count ? [indexPacks componentsJoinedByString:@", "] : L(@"nenhum", @"none", @"ninguno")]];
+    [lines addObject:[NSString stringWithFormat:L(@"Packs em pasta solta: %@", @"Packs as loose folders: %@", @"Packs en carpeta suelta: %@"),
+                      loose.count ? [loose componentsJoinedByString:@", "] : L(@"nenhum", @"none", @"ninguno")]];
+    [lines addObject:[NSString stringWithFormat:L(@"Espaço livre: %@", @"Free space: %@", @"Espacio libre: %@"), s2_fmt_bytes(s2_free_disk_bytes())]];
+    [lines addObject:@""];
+    [lines addObject:ready ? L(@"Tudo pronto para jogar.", @"Everything is ready to play.", @"Todo listo para jugar.")
+                           : L(@"Faltam arquivos obrigatórios (veja os ✗ acima).", @"Required files are missing (see the ✗ above).", @"Faltan archivos obligatorios (mira las ✗ de arriba).")];
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+- (void)onRecheckFiles {
+    [self refreshStatus];
+    [self showAlert:L(@"Verificação de arquivos", @"File check", @"Verificación de archivos")
+            message:[self filesReportText]];
 }
 
 - (void)showAlert:(NSString *)title message:(NSString *)msg {
@@ -2437,6 +2501,11 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
             else if (installFailed) msg = L(@"Não foi possível instalar o pack. A instalação anterior foi restaurada.", @"Could not install the pack. The previous installation was restored.", @"No se pudo instalar el pack. Se restauró la instalación anterior.");
             else if (weakDetail.length > 0) msg = [NSString stringWithFormat:L(@"%ld arquivos extraídos e instalados. Aviso: não achei nenhum .package do jogo (DBPF) em %@. Se o pack não aparecer no jogo, refaça o ZIP com a pasta EPx completa (TSData dentro dela).", @"%ld files extracted and installed. Warning: no game .package (DBPF) found in %@. If the pack does not show up in the game, redo the ZIP with the whole EPx folder (TSData inside it).", @"%ld archivos extraídos e instalados. Aviso: no encontré ningún .package del juego (DBPF) en %@. Si el pack no aparece en el juego, rehaz el ZIP con la carpeta EPx completa (TSData dentro)."), (long)total, weakDetail];
             else msg = [NSString stringWithFormat:L(@"%ld arquivos extraídos; conteúdo validado e instalado.", @"%ld files extracted; content validated and installed.", @"%ld archivos extraídos; contenido validado e instalado."), (long)total];
+            if (!bad && !noSpace && !duplicate && !installFailed)
+                msg = [msg stringByAppendingFormat:@"\n\n%@",
+                       L(@"Lembrete: packs novos só entram em partidas novas — crie um save/vizinhança novo para jogar com eles.",
+                         @"Reminder: new packs only apply to new saves — create a new save/neighborhood to play with them.",
+                         @"Recordatorio: los packs nuevos solo entran en partidas nuevas — crea una partida/vecindario nuevo para jugar con ellos.")];
             [self showAlert:L(@"Expansão", @"Expansion", @"Expansión") message:msg];
         });
     });
@@ -2857,6 +2926,50 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     }
     [self reloadUI];
     [self shareFileURL:zipCopy];
+}
+
+- (void)onDeleteSaveTapped {
+    NSString *base = s2_sims_base_dir();
+    NSError *profileError = nil;
+    NSString *userdata = s2_active_userdata_dir(base, &profileError);
+    if (!userdata) {
+        [self showAlert:L(@"Perfil de saves indisponível", @"Save profile unavailable", @"Perfil de partidas no disponible")
+                message:profileError.localizedDescription];
+        return;
+    }
+    NSDictionary *profileIndex = s2_load_save_profile_index(base, nil);
+    NSString *profileName = s2_save_profile_name(profileIndex, profileIndex[@"activeProfileID"])
+        ?: L(@"perfil ativo", @"active profile", @"perfil activo");
+    unsigned long long size = s2_dir_size(userdata);
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Excluir save", @"Delete save", @"Eliminar partida")
+        message:[NSString stringWithFormat:L(@"Isto apaga as partidas de “%@” (%@): vizinhanças, lotes, famílias e Sims salvos. Não dá para desfazer.\n\nSe quiser guardar antes, toque em Cancelar e use “Fazer backup do perfil ativo”.",
+                                            @"This deletes the saves of “%@” (%@): neighborhoods, lots, families and saved Sims. It cannot be undone.\n\nTo keep a copy first, tap Cancel and use “Back up active profile”.",
+                                            @"Esto borra las partidas de “%@” (%@): vecindarios, solares, familias y Sims guardados. No se puede deshacer.\n\nPara guardar una copia antes, toca Cancelar y usa “Crear copia del perfil activo”."),
+                  profileName, s2_fmt_bytes(size)]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Cancelar", @"Cancel", @"Cancelar") style:UIAlertActionStyleCancel handler:nil]];
+    __weak Sims2LauncherViewController *weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Excluir save", @"Delete save", @"Eliminar partida")
+                                           style:UIAlertActionStyleDestructive
+                                         handler:^(UIAlertAction *action) {
+        (void)action;
+        Sims2LauncherViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSUInteger removed = 0;
+        for (NSString *child in [fm contentsOfDirectoryAtPath:userdata error:nil]) {
+            if ([child isEqualToString:@"language.txt"] || [child isEqualToString:@"disabled_packs.txt"]) continue;
+            if ([fm removeItemAtPath:[userdata stringByAppendingPathComponent:child] error:nil]) removed++;
+        }
+        [strongSelf reloadUI];
+        [strongSelf refreshStatus];
+        [strongSelf showAlert:L(@"Save excluído", @"Save deleted", @"Partida eliminada")
+                      message:[NSString stringWithFormat:L(@"%lu itens removidos. Liberado: %@. O próximo “Jogar” começa do zero.",
+                                                          @"%lu items removed. Freed: %@. The next “Play” starts from scratch.",
+                                                          @"%lu elementos eliminados. Liberado: %@. El próximo “Jugar” empieza desde cero."),
+                               (unsigned long)removed, s2_fmt_bytes(size)]];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)shareFileURL:(NSURL *)url {

@@ -77,8 +77,8 @@ Pause and speed stay on the in-game time buttons.
 
 ### In-game HUD
 
-The top-right corner holds a sidebar with icon **and** name, so nothing has to be guessed. Tap the
-chevron to collapse it upwards and again to expand it downwards.
+The top-right corner holds a sidebar with icon **and** name, so nothing has to be guessed. Tap
+**Collapse** to fold it upwards and **Options** to bring it back.
 
 | Row | Action |
 | :--- | :--- |
@@ -89,6 +89,7 @@ chevron to collapse it upwards and again to expand it downwards.
 | ⌨️ Keyboard | Switch the iPad keyboard on and off |
 | 💾 Save | Update the save snapshot (copies what the game already wrote to disk into Backups) |
 | 📖 Keys | Key reference sheet |
+| 📐 Interface | Interface size slider, 100% to 250%, applied live and kept by the game |
 
 ## Using the launcher
 

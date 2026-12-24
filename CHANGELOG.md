@@ -17,11 +17,12 @@
 - **Delete save:** a destructive "Delete active profile save" action in the saves card. It asks for confirmation, names the profile and the size that will be erased, and reminds you to back up first. Language and disabled-pack choices are kept.
 - **Delete save profile:** every non-default profile row has a trash button that removes the profile from the index and deletes its folder, switching back to Default when the removed profile was the active one.
 - **Expansion needs a new save:** the Expansions tab and the pack import result warn that the game records which packs a save uses when the save is created, so a newly enabled pack only applies to a new save or neighborhood.
-- **In-game HUD:** `💾` updates the save snapshot and `📖` opens the key reference sheet with the same groups the launcher shows.
+- **In-game HUD:** `💾` updates the save snapshot, `📖` opens the key reference sheet with the same groups the launcher shows, and `📐` opens the interface size slider.
+- **Interface size:** the port already carried the same UI scale the Android build exposes (`S2_UI_SCALE`, 100 to 300 percent) but the iOS launcher never showed it. The sidebar slider goes from 100% to 250%, applies live without restarting and is stored by the game.
 
 ### Changed
 - **One file check instead of two:** the Home tab had "Check files again" (silent) and "Verify game.zip integrity" (a popup full of payload numbers). They are now a single **Check files** action that reports every required file with its size, the packs in the index, the packs installed as loose folders, the free space and the integrity result for `game.zip` + `game.zmi`.
-- **In-game toolbar became a sidebar:** the top-right icons are now a vertical panel that expands downwards and collapses upwards, and every row shows the icon **and** its name (Orbit, Rotate camera, Pause, Speed 1x/2x/3x, Keyboard, Save, Keys) in the launcher language. On short screens, such as an iPhone in landscape, the rows are narrower and the panel starts collapsed.
+- **In-game toolbar became a sidebar:** the top-right icons are now a vertical panel that expands downwards and collapses upwards (the toggle reads `Options` when folded and `Collapse` when open), and every row shows the icon **and** its name (Orbit, Rotate camera, Pause, Speed 1x/2x/3x, Keyboard, Save, Keys) in the launcher language. On short screens, such as an iPhone in landscape, the rows are narrower and the panel starts collapsed.
 - **iPhone orientation:** the Info.plist now declares landscape-only for iPhone as well; before, only the iPad key existed and iOS allowed portrait on iPhone.
 - **Version metadata:** `CFBundleShortVersionString` moved from `0.5.0` to `2.0.1`, with `CFBundleVersion` derived from it and `PLUMBOBREV_VERSION` / `PLUMBOBREV_BUILD` overrides for CI. `CFBundleLocalizations` declares `en`, `pt-BR` and `es`.
 

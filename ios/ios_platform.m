@@ -5,6 +5,7 @@
 #include "sims2_settings.h"
 #include "../../android/render/s2r_internal.h"
 #include <fcntl.h>
+#include <math.h>
 #include <mach/mach.h>
 #include <os/proc.h>
 #include <pthread.h>
@@ -466,6 +467,9 @@ static NSString *s2p_keys_text(void) {
 @property (nonatomic, strong) UIStackView *hudRows;
 @property (nonatomic, strong) UIButton *hudToggle;
 @property (nonatomic, strong) NSMutableArray<NSLayoutConstraint *> *hudWidthConstraints;
+@property (nonatomic, strong) UIButton *uiScaleRow;
+@property (nonatomic, strong) UILabel *uiScaleValueLabel;
+@property (nonatomic) int uiScaleValue;
 @property (nonatomic) BOOL hudLayoutApplied;
 @property (nonatomic, strong) UIButton *orbitBtn;
 @property (nonatomic, strong) UIStackView *placementStack;
@@ -522,9 +526,11 @@ static NSString *s2p_keys_text(void) {
 }
 
 - (void)updateHudToggleTitle {
-    NSString *glyph = self.hudRows.hidden ? @"⌄" : @"⌃";
+    NSString *title = self.hudRows.hidden
+        ? [NSString stringWithFormat:@"☰   %@", s2p_text(@"Opções", @"Options", @"Opciones")]
+        : [NSString stringWithFormat:@"⌃   %@", s2p_text(@"Recolher", @"Collapse", @"Contraer")];
     [self styleHudButton:self.hudToggle
-                   title:glyph
+                   title:title
                    color:[UIColor colorWithRed:0.15 green:0.25 blue:0.46 alpha:0.93]];
 }
 
@@ -543,6 +549,8 @@ static NSString *s2p_keys_text(void) {
         }];
     } else {
         self.hudRows.hidden = NO;
+        self.uiScaleValue = s2_ui_scale();
+        [self updateUiScaleRowTitle];
         self.hudRows.alpha = 0.0;
         self.hudRows.transform = CGAffineTransformMakeTranslation(0, -18);
         [UIView animateWithDuration:0.18 animations:^{
@@ -618,6 +626,10 @@ static NSString *s2p_keys_text(void) {
     }
 
     self.orbitBtn = [self makeHudRow:@"🎥" title:s2p_text(@"Órbita", @"Orbit", @"Órbita") tag:9];
+    self.uiScaleValue = s2_ui_scale();
+    self.uiScaleRow = [self makeHudRow:@"📐"
+                                 title:[NSString stringWithFormat:@"%@ %d%%", s2p_text(@"Interface", @"Interface", @"Interfaz"), self.uiScaleValue]
+                                   tag:13];
     NSArray *rows = @[
         self.orbitBtn,
         [self makeHudRow:@"↻" title:s2p_text(@"Girar câmera", @"Rotate camera", @"Girar cámara") tag:2],
@@ -628,6 +640,7 @@ static NSString *s2p_keys_text(void) {
         [self makeHudRow:@"⌨️" title:s2p_text(@"Teclado", @"Keyboard", @"Teclado") tag:7],
         [self makeHudRow:@"💾" title:s2p_text(@"Salvar", @"Save", @"Guardar") tag:10],
         [self makeHudRow:@"📖" title:s2p_text(@"Teclas", @"Keys", @"Teclas") tag:11],
+        self.uiScaleRow,
     ];
     self.hudRows = [[UIStackView alloc] initWithArrangedSubviews:rows];
     self.hudRows.axis = UILayoutConstraintAxisVertical;
@@ -920,6 +933,96 @@ static NSString *s2p_keys_text(void) {
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
+- (void)updateUiScaleRowTitle {
+    if (!self.uiScaleRow) return;
+    [self styleHudButton:self.uiScaleRow
+                   title:[NSString stringWithFormat:@"📐   %@ %d%%",
+                          s2p_text(@"Interface", @"Interface", @"Interfaz"), self.uiScaleValue]
+                   color:[[UIColor blackColor] colorWithAlphaComponent:0.55]];
+    UIButtonConfiguration *configuration = self.uiScaleRow.configuration;
+    configuration.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
+    self.uiScaleRow.configuration = configuration;
+}
+
+- (void)onShowUiScale {
+    self.uiScaleValue = s2_ui_scale();
+    [self updateUiScaleRowTitle];
+    UIViewController *controller = [[UIViewController alloc] init];
+    controller.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.09 blue:0.17 alpha:1.0];
+    controller.title = s2p_text(@"Tamanho da interface", @"Interface size", @"Tamaño de la interfaz");
+    controller.preferredContentSize = CGSizeMake(380, 190);
+    controller.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonItemStyleDone
+                                                      target:self
+                                                      action:@selector(dismissUiScale)];
+
+    UILabel *valueLabel = [[UILabel alloc] init];
+    valueLabel.text = [NSString stringWithFormat:@"%d%%", self.uiScaleValue];
+    valueLabel.font = [UIFont boldSystemFontOfSize:34];
+    valueLabel.textColor = [UIColor whiteColor];
+    valueLabel.textAlignment = NSTextAlignmentCenter;
+    valueLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.uiScaleValueLabel = valueLabel;
+
+    UISlider *slider = [[UISlider alloc] init];
+    slider.minimumValue = 100.0f;
+    slider.maximumValue = 250.0f;
+    slider.value = (float)self.uiScaleValue;
+    slider.continuous = NO;
+    slider.translatesAutoresizingMaskIntoConstraints = NO;
+    [slider addTarget:self action:@selector(onUiScaleSlider:) forControlEvents:UIControlEventValueChanged];
+
+    UILabel *hint = [[UILabel alloc] init];
+    hint.text = s2p_text(@"Vale na hora, sem reiniciar. O jogo guarda a escolha para a próxima vez.",
+                         @"Applies right away, no restart. The game keeps the choice for next time.",
+                         @"Se aplica al instante, sin reiniciar. El juego guarda la elección para la próxima vez.");
+    hint.font = [UIFont systemFontOfSize:12];
+    hint.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.60];
+    hint.numberOfLines = 0;
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [controller.view addSubview:valueLabel];
+    [controller.view addSubview:slider];
+    [controller.view addSubview:hint];
+    UILayoutGuide *safe = controller.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [valueLabel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:28],
+        [valueLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [valueLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [slider.topAnchor constraintEqualToAnchor:valueLabel.bottomAnchor constant:18],
+        [slider.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:28],
+        [slider.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-28],
+        [hint.topAnchor constraintEqualToAnchor:slider.bottomAnchor constant:16],
+        [hint.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [hint.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+    ]];
+
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:controller];
+    navigation.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    if (navigation.sheetPresentationController) {
+        navigation.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.mediumDetent];
+        navigation.sheetPresentationController.prefersGrabberVisible = YES;
+    }
+    [self presentViewController:navigation animated:YES completion:nil];
+}
+
+- (void)onUiScaleSlider:(UISlider *)slider {
+    int value = (int)(lroundf(slider.value / 25.0f) * 25);
+    if (value < 100) value = 100;
+    if (value > 250) value = 250;
+    slider.value = (float)value;
+    self.uiScaleValue = value;
+    self.uiScaleValueLabel.text = [NSString stringWithFormat:@"%d%%", value];
+    [self updateUiScaleRowTitle];
+    if (!s2_touch_ui_command(S2_UI_SCALE, (uint32_t)value))
+        self.uiScaleValueLabel.text = [NSString stringWithFormat:@"%d%% …", value];
+}
+
+- (void)dismissUiScale {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
 - (void)onHudBtn:(UIButton *)sender {
     Sims2MetalView *v = (Sims2MetalView *)self.view;
     switch (sender.tag) {
@@ -939,6 +1042,7 @@ static NSString *s2p_keys_text(void) {
             break;
         case 10: [self onSaveSnapshot]; break;
         case 11: [self onShowKeyReference]; break;
+        case 13: [self onShowUiScale]; break;
         case 9:
             v.cameraOrbitMode = !v.cameraOrbitMode;
             [self styleHudButton:sender

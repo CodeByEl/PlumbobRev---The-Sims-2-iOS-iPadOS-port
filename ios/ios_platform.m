@@ -463,6 +463,8 @@ static NSString *s2p_keys_text(void) {
 
 @interface Sims2ViewController : UIViewController <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UIStackView *toolbar;
+@property (nonatomic, strong) UIStackView *hudRows;
+@property (nonatomic, strong) UIButton *hudToggle;
 @property (nonatomic, strong) UIButton *orbitBtn;
 @property (nonatomic, strong) UIStackView *placementStack;
 @property (nonatomic, strong) UILabel *placementCostLabel;
@@ -482,20 +484,68 @@ static NSString *s2p_keys_text(void) {
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b { (void)a; (void)b; return YES; }
 
-- (UIButton *)makeHudBtn:(NSString *)title tag:(NSInteger)tag {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:title forState:UIControlStateNormal];
-    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont boldSystemFontOfSize:14];
-    b.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
-    b.layer.cornerRadius = 10;
-    b.layer.borderWidth = 1;
-    b.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25].CGColor;
-    b.tag = tag;
-    [b addTarget:self action:@selector(onHudBtn:) forControlEvents:UIControlEventTouchUpInside];
-    [b.widthAnchor constraintGreaterThanOrEqualToConstant:40].active = YES;
-    [b.heightAnchor constraintEqualToConstant:34].active = YES;
-    return b;
+- (void)styleHudButton:(UIButton *)button
+                  title:(NSString *)title
+                  color:(UIColor *)background {
+    UIButtonConfiguration *configuration = [UIButtonConfiguration plainButtonConfiguration];
+    configuration.contentInsets = NSDirectionalEdgeInsetsMake(7, 12, 7, 14);
+    configuration.baseForegroundColor = [UIColor whiteColor];
+    configuration.attributedTitle = [[NSAttributedString alloc]
+        initWithString:title
+            attributes:@{NSFontAttributeName: [UIFont boldSystemFontOfSize:13],
+                         NSForegroundColorAttributeName: [UIColor whiteColor]}];
+    configuration.background.backgroundColor = background;
+    configuration.background.cornerRadius = 10;
+    button.configuration = configuration;
+    button.layer.cornerRadius = 10;
+    button.layer.borderWidth = 1;
+    button.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25].CGColor;
+}
+
+- (UIButton *)makeHudRow:(NSString *)icon title:(NSString *)title tag:(NSInteger)tag {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self styleHudButton:button
+                   title:[NSString stringWithFormat:@"%@   %@", icon, title]
+                   color:[[UIColor blackColor] colorWithAlphaComponent:0.55]];
+    button.tag = tag;
+    UIButtonConfiguration *configuration = button.configuration;
+    configuration.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
+    button.configuration = configuration;
+    [button addTarget:self action:@selector(onHudBtn:) forControlEvents:UIControlEventTouchUpInside];
+    [button.widthAnchor constraintEqualToConstant:178].active = YES;
+    return button;
+}
+
+- (void)updateHudToggleTitle {
+    NSString *glyph = self.hudRows.hidden ? @"⌄" : @"⌃";
+    [self styleHudButton:self.hudToggle
+                   title:glyph
+                   color:[UIColor colorWithRed:0.15 green:0.25 blue:0.46 alpha:0.93]];
+}
+
+- (void)onToggleHudPanel {
+    BOOL collapsing = !self.hudRows.hidden;
+    if (collapsing) {
+        [UIView animateWithDuration:0.18 animations:^{
+            self.hudRows.alpha = 0.0;
+            self.hudRows.transform = CGAffineTransformMakeTranslation(0, -18);
+        } completion:^(BOOL finished) {
+            (void)finished;
+            self.hudRows.hidden = YES;
+            self.hudRows.alpha = 1.0;
+            self.hudRows.transform = CGAffineTransformIdentity;
+            [self updateHudToggleTitle];
+        }];
+    } else {
+        self.hudRows.hidden = NO;
+        self.hudRows.alpha = 0.0;
+        self.hudRows.transform = CGAffineTransformMakeTranslation(0, -18);
+        [UIView animateWithDuration:0.18 animations:^{
+            self.hudRows.alpha = 1.0;
+            self.hudRows.transform = CGAffineTransformIdentity;
+        }];
+        [self updateHudToggleTitle];
+    }
 }
 
 - (UIButton *)makeCircleBtn:(NSString *)symbol fallback:(NSString *)fallback size:(CGFloat)size bg:(UIColor *)bg fg:(UIColor *)fg action:(SEL)action {
@@ -545,18 +595,32 @@ static NSString *s2p_keys_text(void) {
         self.haptics = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     }
 
-    self.orbitBtn = [self makeHudBtn:@"🎥" tag:9];
-    NSArray *items = @[
+    self.orbitBtn = [self makeHudRow:@"🎥" title:s2p_text(@"Órbita", @"Orbit", @"Órbita") tag:9];
+    NSArray *rows = @[
         self.orbitBtn,
-        [self makeHudBtn:@"↻" tag:2], [self makeHudBtn:@"⏸" tag:3],
-        [self makeHudBtn:@"1x" tag:4], [self makeHudBtn:@"2x" tag:5], [self makeHudBtn:@"3x" tag:6],
-        [self makeHudBtn:@"⌨️" tag:7], [self makeHudBtn:@"💾" tag:10],
-        [self makeHudBtn:@"📖" tag:11], [self makeHudBtn:@"🏠" tag:12],
-        [self makeHudBtn:@"👁" tag:8],
+        [self makeHudRow:@"↻" title:s2p_text(@"Girar câmera", @"Rotate camera", @"Girar cámara") tag:2],
+        [self makeHudRow:@"⏸" title:s2p_text(@"Pausar", @"Pause", @"Pausar") tag:3],
+        [self makeHudRow:@"1x" title:s2p_text(@"Velocidade 1x", @"Speed 1x", @"Velocidad 1x") tag:4],
+        [self makeHudRow:@"2x" title:s2p_text(@"Velocidade 2x", @"Speed 2x", @"Velocidad 2x") tag:5],
+        [self makeHudRow:@"3x" title:s2p_text(@"Velocidade 3x", @"Speed 3x", @"Velocidad 3x") tag:6],
+        [self makeHudRow:@"⌨️" title:s2p_text(@"Teclado", @"Keyboard", @"Teclado") tag:7],
+        [self makeHudRow:@"💾" title:s2p_text(@"Salvar", @"Save", @"Guardar") tag:10],
+        [self makeHudRow:@"📖" title:s2p_text(@"Teclas", @"Keys", @"Teclas") tag:11],
     ];
-    self.toolbar = [[UIStackView alloc] initWithArrangedSubviews:items];
-    self.toolbar.axis = UILayoutConstraintAxisHorizontal;
-    self.toolbar.spacing = 4;
+    self.hudRows = [[UIStackView alloc] initWithArrangedSubviews:rows];
+    self.hudRows.axis = UILayoutConstraintAxisVertical;
+    self.hudRows.spacing = 5;
+    self.hudRows.alignment = UIStackViewAlignmentTrailing;
+
+    self.hudToggle = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.hudToggle addTarget:self action:@selector(onToggleHudPanel) forControlEvents:UIControlEventTouchUpInside];
+    [self.hudToggle.widthAnchor constraintEqualToConstant:178].active = YES;
+    [self updateHudToggleTitle];
+
+    self.toolbar = [[UIStackView alloc] initWithArrangedSubviews:@[self.hudToggle, self.hudRows]];
+    self.toolbar.axis = UILayoutConstraintAxisVertical;
+    self.toolbar.spacing = 6;
+    self.toolbar.alignment = UIStackViewAlignmentTrailing;
     self.toolbar.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.toolbar];
     [NSLayoutConstraint activateConstraints:@[
@@ -831,74 +895,6 @@ static NSString *s2p_keys_text(void) {
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
-- (void)onQuitToLauncher {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:s2p_text(@"Sair do jogo", @"Leave the game", @"Salir del juego")
-                                                                  message:s2p_text(@"Você quer sair agora e voltar para o launcher?", @"Do you want to leave now and go back to the launcher?", @"¿Quieres salir ahora y volver al launcher?")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Cancelar", @"Cancel", @"Cancelar")
-                                              style:UIAlertActionStyleCancel handler:nil]];
-    __weak Sims2ViewController *weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Sair", @"Leave", @"Salir")
-                                              style:UIAlertActionStyleDestructive
-                                            handler:^(UIAlertAction *action) {
-        (void)action;
-        [weakSelf askAboutUnsavedProgress];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)askAboutUnsavedProgress {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:s2p_text(@"O jogo não foi salvo", @"The game was not saved", @"El juego no se guardó")
-                                                                  message:s2p_text(@"O que você fez desde o último salvamento em jogo será perdido. Quer atualizar o save antes de sair?",
-                                                                                   @"Whatever you did since the last in-game save will be lost. Do you want to update the save before leaving?",
-                                                                                   @"Lo que hiciste desde el último guardado en el juego se perderá. ¿Quieres actualizar la partida antes de salir?")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Cancelar", @"Cancel", @"Cancelar")
-                                              style:UIAlertActionStyleCancel handler:nil]];
-    __weak Sims2ViewController *weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Sair sem salvar", @"Leave without saving", @"Salir sin guardar")
-                                              style:UIAlertActionStyleDestructive
-                                            handler:^(UIAlertAction *action) {
-        (void)action;
-        [weakSelf finishQuitWithSnapshot:nil];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Salvar e sair", @"Save and leave", @"Guardar y salir")
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *action) {
-        (void)action;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSError *error = nil;
-            NSString *path = s2p_snapshot_save(@"Exit", &error);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [weakSelf finishQuitWithSnapshot:path ?: @""];
-            });
-        });
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)finishQuitWithSnapshot:(NSString *)snapshotPath {
-    NSString *message = snapshotPath.length > 0
-        ? [NSString stringWithFormat:
-            s2p_text(@"Save atualizado: %@.\n\nO app vai fechar agora. Abra ele de novo para voltar ao launcher.",
-                     @"Save updated: %@.\n\nThe app closes now. Open it again to get back to the launcher.",
-                     @"Partida actualizada: %@.\n\nLa app se cerrará ahora. Ábrela de nuevo para volver al launcher."),
-            snapshotPath.lastPathComponent]
-        : s2p_text(@"Saindo sem salvar.\n\nO app vai fechar agora. Abra ele de novo para voltar ao launcher.",
-                   @"Leaving without saving.\n\nThe app closes now. Open it again to get back to the launcher.",
-                   @"Saliendo sin guardar.\n\nLa app se cerrará ahora. Ábrela de nuevo para volver al launcher.");
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:s2p_text(@"Fechando o jogo", @"Closing the game", @"Cerrando el juego")
-                                                                  message:message
-                                                           preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Fechar", @"Close", @"Cerrar")
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *action) {
-        (void)action;
-        exit(0);
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
 - (void)onHudBtn:(UIButton *)sender {
     Sims2MetalView *v = (Sims2MetalView *)self.view;
     switch (sender.tag) {
@@ -916,17 +912,15 @@ static NSString *s2p_keys_text(void) {
                 [v becomeFirstResponder];
             }
             break;
-        case 8:
-            for (UIView *sub in self.toolbar.arrangedSubviews) { if (sub != sender) sub.hidden = !sub.hidden; }
-            break;
         case 10: [self onSaveSnapshot]; break;
         case 11: [self onShowKeyReference]; break;
-        case 12: [self onQuitToLauncher]; break;
         case 9:
             v.cameraOrbitMode = !v.cameraOrbitMode;
-            sender.backgroundColor = v.cameraOrbitMode
-                ? [[UIColor systemBlueColor] colorWithAlphaComponent:0.8]
-                : [[UIColor blackColor] colorWithAlphaComponent:0.55];
+            [self styleHudButton:sender
+                           title:[NSString stringWithFormat:@"🎥   %@", s2p_text(@"Órbita", @"Orbit", @"Órbita")]
+                           color:v.cameraOrbitMode
+                                 ? [[UIColor systemBlueColor] colorWithAlphaComponent:0.85]
+                                 : [[UIColor blackColor] colorWithAlphaComponent:0.55]];
             ilog("[hud] cameraOrbitMode=%d", v.cameraOrbitMode);
             break;
     }

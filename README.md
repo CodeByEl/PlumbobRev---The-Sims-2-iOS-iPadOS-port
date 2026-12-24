@@ -77,19 +77,18 @@ Pause and speed stay on the in-game time buttons.
 
 ### In-game HUD
 
-The toolbar in the top-right corner keeps only buttons that map to working game shortcuts:
+The top-right corner holds a sidebar with icon **and** name, so nothing has to be guessed. Tap the
+chevron to collapse it upwards and again to expand it downwards.
 
-| Button | Action |
-| :---: | :--- |
-| 🎥 | Toggle one-finger camera orbit and tilt |
-| ↻ | Rotate the camera (`,`) |
-| ⏸ | Pause (`P`) |
+| Row | Action |
+| :--- | :--- |
+| 🎥 Orbit | Toggle one-finger camera orbit and tilt |
+| ↻ Rotate camera | Rotate the camera (`,`) |
+| ⏸ Pause | Pause (`P`) |
 | 1x / 2x / 3x | Game speed (`1`, `2`, `3`) |
-| ⌨️ | Switch the iPad keyboard on and off |
-| 💾 | Update the save snapshot (copies what the game already wrote to disk into Backups) |
-| 📖 | Key reference sheet |
-| 🏠 | Leave the game: confirms, warns that the game was not saved, then offers save-and-leave or leave-without-saving |
-| 👁 | Hide the toolbar |
+| ⌨️ Keyboard | Switch the iPad keyboard on and off |
+| 💾 Save | Update the save snapshot (copies what the game already wrote to disk into Backups) |
+| 📖 Keys | Key reference sheet |
 
 ## Using the launcher
 

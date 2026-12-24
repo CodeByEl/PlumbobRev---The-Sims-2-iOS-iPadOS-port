@@ -10,6 +10,21 @@
 - Zero-extraction `game.zip` + `game.zmi` mounting and ASTC 4x4 texture cache support.
 - iPadOS Game Mode (`GCSupportsGameMode`), Game app category, custom app icon, and clean `The_Sims_2_iOS_Lite_v1.0.0.ipa` packaging without bundled EA binaries.
 
+## v2.0.2 — PlumbobRev (2026-12-23)
+
+### Changed
+- **One file check instead of two:** the Home tab had "Check files again" (silent) and "Verify game.zip integrity" (a popup full of payload numbers). They are now a single **Check files** action that reports every required file with its size, the packs in the index, the packs installed as loose folders, the free space and the integrity result for `game.zip` + `game.zmi`.
+- **In-game toolbar became a sidebar:** the top-right icons are now a vertical panel that expands downwards and collapses upwards, and every row shows the icon **and** its name (Orbit, Rotate camera, Pause, Speed 1x/2x/3x, Keyboard, Save, Keys) in the launcher language.
+
+### Added
+- **Delete save profile:** each non-default profile row has a trash button that removes the profile from the index and deletes its folder, switching back to Default when the removed profile was the active one.
+
+### Fixed
+- **Profile rows show their state:** each row now carries its size (`1,2 GB`) or `empty`, so deleting a save is visible instead of leaving the row unchanged.
+
+### Removed
+- **Leave-to-launcher button:** the port cannot hand control back to the launcher without closing the app, and the system gesture already does that, so the `🏠` row was dropped. The `👁` hide button also went away, since the panel itself collapses.
+
 ## v2.0.1 — PlumbobRev (2026-12-23)
 
 ### Added

@@ -766,7 +766,6 @@ static NSString *s2_plan_summary_text(const s2_import_plan *plan) {
 - (void)createSaveProfileNamed:(NSString *)name copyActiveSaves:(BOOL)copyActiveSaves;
 - (void)onSelectSaveProfile:(UIButton *)sender;
 - (void)updateProgress:(float)frac detail:(NSString *)detail;
-- (void)onVerifyArchive;
 - (void)importGameArchive:(NSURL *)url;
 - (BOOL)urlIsZipArchive:(NSURL *)url;
 - (void)runGameArchiveImport:(NSURL *)url scoped:(BOOL)scoped;
@@ -1473,19 +1472,15 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
                                            bg:[UIColor colorWithRed:0.20 green:0.42 blue:0.82 alpha:1.0]
                                            fg:[UIColor whiteColor]
                                        action:@selector(onImportTapped)];
-    UIButton *refreshBtn = [self makeActionBtn:L(@"Verificar arquivos novamente", @"Check files again", @"Verificar archivos de nuevo")
-                                            bg:[[UIColor whiteColor] colorWithAlphaComponent:0.12]
+    UIButton *refreshBtn = [self makeActionBtn:L(@"Verificar arquivos", @"Check files", @"Verificar archivos")
+                                            bg:[[UIColor systemGreenColor] colorWithAlphaComponent:0.30]
                                             fg:[UIColor whiteColor]
                                         action:@selector(onRecheckFiles)];
-    UIButton *verifyBtn = [self makeActionBtn:L(@"Verificar integridade do game.zip", @"Verify game.zip integrity", @"Verificar integridad de game.zip")
-                                           bg:[[UIColor systemGreenColor] colorWithAlphaComponent:0.30]
-                                           fg:[UIColor whiteColor]
-                                       action:@selector(onVerifyArchive)];
     UIButton *guideBtn = [self makeActionBtn:L(@"Guia de primeiro uso", @"First-time setup guide", @"Guía de primer uso")
                                           bg:[[UIColor systemTealColor] colorWithAlphaComponent:0.28]
                                           fg:[UIColor whiteColor]
                                       action:@selector(onShowGuide)];
-    [root addArrangedSubview:[self makeCard:L(@"ARQUIVOS DO JOGO", @"GAME FILES", @"ARCHIVOS DEL JUEGO") content:@[self.filesListLabel, importBtn, verifyBtn, refreshBtn, guideBtn]]];
+    [root addArrangedSubview:[self makeCard:L(@"ARQUIVOS DO JOGO", @"GAME FILES", @"ARCHIVOS DEL JUEGO") content:@[self.filesListLabel, importBtn, refreshBtn, guideBtn]]];
 
     // Card 1: Idioma, preferências e limpeza de cache (aba Ajustes)
     self.langCodes = @[@"brazilian", @"portuguese", @"english", @"spanish"];
@@ -1712,16 +1707,34 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
             NSString *identifier = profile[@"id"];
             NSString *name = s2_save_profile_name(profileIndex, identifier);
             BOOL isActive = [identifier isEqualToString:activeProfileID];
+            NSString *profileDir = s2_save_profile_directory(base, identifier);
+            unsigned long long profileSize = profileDir ? s2_dir_size(profileDir) : 0;
+            NSString *profileState = profileSize > 0 ? s2_fmt_bytes(profileSize)
+                                                     : L(@"vazio", @"empty", @"vacío");
             NSString *title = isActive
-                ? [NSString stringWithFormat:L(@"✓ %@ — ativo", @"✓ %@ — active", @"✓ %@ — activo"), name]
-                : [NSString stringWithFormat:L(@"Usar: %@", @"Use: %@", @"Usar: %@"), name];
+                ? [NSString stringWithFormat:L(@"✓ %@ — ativo · %@", @"✓ %@ — active · %@", @"✓ %@ — activo · %@"), name, profileState]
+                : [NSString stringWithFormat:L(@"Usar: %@ · %@", @"Use: %@ · %@", @"Usar: %@ · %@"), name, profileState];
             UIButton *selectButton = [self makeActionBtn:title
                                                       bg:isActive ? [UIColor colorWithRed:0.18 green:0.50 blue:0.46 alpha:0.45] : [[UIColor whiteColor] colorWithAlphaComponent:0.10]
                                                       fg:UIColor.whiteColor
                                                   action:@selector(onSelectSaveProfile:)];
             selectButton.accessibilityIdentifier = identifier;
             selectButton.enabled = !isActive;
-            [saveViews addObject:selectButton];
+            if ([identifier isEqualToString:S2DefaultSaveProfileID]) {
+                [saveViews addObject:selectButton];
+            } else {
+                UIButton *deleteProfileButton = [self makeIconBtn:@"trash"
+                                                          fallback:@"🗑"
+                                                              tint:[UIColor colorWithRed:1.0 green:0.45 blue:0.45 alpha:1.0]
+                                                        identifier:identifier
+                                                            action:@selector(onDeleteProfileTapped:)];
+                UIStackView *profileRow = [[UIStackView alloc] initWithArrangedSubviews:@[selectButton, deleteProfileButton]];
+                profileRow.axis = UILayoutConstraintAxisHorizontal;
+                profileRow.spacing = 8;
+                profileRow.alignment = UIStackViewAlignmentFill;
+                [selectButton setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+                [saveViews addObject:profileRow];
+            }
         }
     }
 
@@ -2070,9 +2083,9 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
 
 - (void)onShowGuide {
     NSString *msg = [NSString stringWithFormat:
-        L(@"1) Versão compatível:\n%@\n\n2) O que importar:\nUm único ZIP com as pastas do jogo: Base, EP1..EP9 e SP1..SP8 (a mesma estrutura da Legacy Collection). O ZIP pode ter uma pasta externa; o launcher encontra o jogo dentro dela. Se o ZIP já trouxer EP9/TSBin/Sims2EP9.exe e ijl15.dll, eles são instalados automaticamente.\n\n3) Como importar:\nToque em \"Importar arquivos do jogo (ZIP)\" na aba Início e escolha o arquivo. O launcher confere a estrutura (base + EP9), cria o game.zip e o game.zmi e mostra o progresso.\n\n4) Se faltar o executável:\nImporte Sims2EP9.exe e ijl15.dll na mesma seleção; eles vão para Sims2/runtime.\n\n5) Expansões:\nOs packs dentro do ZIP já ficam ativos. A aba Expansões serve para instalar packs soltos depois.\n\n6) Espaço livre:\nO launcher avisa antes de descompactar; mantenha livre o tamanho dos arquivos comprimidos dentro do ZIP.\n\n7) Conferir depois:\nUse \"Verificar integridade do game.zip\".",
-          @"1) Compatible version:\n%@\n\n2) What to import:\nA single ZIP with the game folders: Base, EP1..EP9 and SP1..SP8 (the Legacy Collection layout). The ZIP may sit inside a wrapper folder; the launcher finds the game inside it. If the ZIP also carries EP9/TSBin/Sims2EP9.exe and ijl15.dll they are installed automatically.\n\n3) How to import:\nTap \"Import game files (ZIP)\" on Home and pick the file. The launcher checks the layout (base + EP9), creates game.zip and game.zmi and shows progress.\n\n4) Missing executable:\nImport Sims2EP9.exe and ijl15.dll in the same selection; they land in Sims2/runtime.\n\n5) Expansions:\nPacks inside the ZIP are active right away. The Expansions tab installs loose packs later.\n\n6) Free space:\nThe launcher warns before unpacking; keep free the size of the compressed files inside the ZIP.\n\n7) Checking later:\nUse \"Verify game.zip integrity\".",
-          @"1) Versión compatible:\n%@\n\n2) Qué importar:\nUn único ZIP con las carpetas del juego: Base, EP1..EP9 y SP1..SP8 (la estructura de Legacy Collection). El ZIP puede estar dentro de una carpeta externa. Si el ZIP trae EP9/TSBin/Sims2EP9.exe e ijl15.dll se instalan solos.\n\n3) Cómo importar:\nToca \"Importar archivos del juego (ZIP)\" en Inicio y elige el archivo. El launcher comprueba la estructura (base + EP9), crea game.zip y game.zmi y muestra el progreso.\n\n4) Si falta el ejecutable:\nImporta Sims2EP9.exe e ijl15.dll en la misma selección; van a Sims2/runtime.\n\n5) Expansiones:\nLos packs del ZIP quedan activos. La pestaña Expansiones instala packs sueltos después.\n\n6) Espacio libre:\nEl launcher avisa antes de descomprimir.\n\n7) Comprobar después:\nUsa \"Verificar integridad de game.zip\"."),
+        L(@"1) Versão compatível:\n%@\n\n2) O que importar:\nUm único ZIP com as pastas do jogo: Base, EP1..EP9 e SP1..SP8 (a mesma estrutura da Legacy Collection). O ZIP pode ter uma pasta externa; o launcher encontra o jogo dentro dela. Se o ZIP já trouxer EP9/TSBin/Sims2EP9.exe e ijl15.dll, eles são instalados automaticamente.\n\n3) Como importar:\nToque em \"Importar arquivos do jogo (ZIP)\" na aba Início e escolha o arquivo. O launcher confere a estrutura (base + EP9), cria o game.zip e o game.zmi e mostra o progresso.\n\n4) Se faltar o executável:\nImporte Sims2EP9.exe e ijl15.dll na mesma seleção; eles vão para Sims2/runtime.\n\n5) Expansões:\nOs packs dentro do ZIP já ficam ativos. A aba Expansões serve para instalar packs soltos depois.\n\n6) Espaço livre:\nO launcher avisa antes de descompactar; mantenha livre o tamanho dos arquivos comprimidos dentro do ZIP.\n\n7) Conferir depois:\nUse \"Verificar arquivos\".",
+          @"1) Compatible version:\n%@\n\n2) What to import:\nA single ZIP with the game folders: Base, EP1..EP9 and SP1..SP8 (the Legacy Collection layout). The ZIP may sit inside a wrapper folder; the launcher finds the game inside it. If the ZIP also carries EP9/TSBin/Sims2EP9.exe and ijl15.dll they are installed automatically.\n\n3) How to import:\nTap \"Import game files (ZIP)\" on Home and pick the file. The launcher checks the layout (base + EP9), creates game.zip and game.zmi and shows progress.\n\n4) Missing executable:\nImport Sims2EP9.exe and ijl15.dll in the same selection; they land in Sims2/runtime.\n\n5) Expansions:\nPacks inside the ZIP are active right away. The Expansions tab installs loose packs later.\n\n6) Free space:\nThe launcher warns before unpacking; keep free the size of the compressed files inside the ZIP.\n\n7) Checking later:\nUse \"Check files\".",
+          @"1) Versión compatible:\n%@\n\n2) Qué importar:\nUn único ZIP con las carpetas del juego: Base, EP1..EP9 y SP1..SP8 (la estructura de Legacy Collection). El ZIP puede estar dentro de una carpeta externa. Si el ZIP trae EP9/TSBin/Sims2EP9.exe e ijl15.dll se instalan solos.\n\n3) Cómo importar:\nToca \"Importar archivos del juego (ZIP)\" en Inicio y elige el archivo. El launcher comprueba la estructura (base + EP9), crea game.zip y game.zmi y muestra el progreso.\n\n4) Si falta el ejecutable:\nImporta Sims2EP9.exe e ijl15.dll en la misma selección; van a Sims2/runtime.\n\n5) Expansiones:\nLos packs del ZIP quedan activos. La pestaña Expansiones instala packs sueltos después.\n\n6) Espacio libre:\nEl launcher avisa antes de descomprimir.\n\n7) Comprobar después:\nUsa \"Verificar archivos\"."),
         S2_REQUIRED_VERSION];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Guia de primeiro uso", @"First-time guide", @"Guía de primer uso")
         message:msg preferredStyle:UIAlertControllerStyleAlert];
@@ -2146,6 +2159,41 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     [lines addObject:[NSString stringWithFormat:L(@"Packs em pasta solta: %@", @"Packs as loose folders: %@", @"Packs en carpeta suelta: %@"),
                       loose.count ? [loose componentsJoinedByString:@", "] : L(@"nenhum", @"none", @"ninguno")]];
     [lines addObject:[NSString stringWithFormat:L(@"Espaço livre: %@", @"Free space: %@", @"Espacio libre: %@"), s2_fmt_bytes(s2_free_disk_bytes())]];
+
+    NSString *zipPath = [baseDir stringByAppendingPathComponent:@"game.zip"];
+    NSString *indexPath = [baseDir stringByAppendingPathComponent:@"game.zmi"];
+    if (![fm fileExistsAtPath:zipPath] || ![fm fileExistsAtPath:indexPath]) {
+        zipPath = [[baseDir stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zip"];
+        indexPath = [[baseDir stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zmi"];
+    }
+    [lines addObject:@""];
+    if ([fm fileExistsAtPath:zipPath] && [fm fileExistsAtPath:indexPath]) {
+        char err[512] = {0};
+        s2_import_plan plan;
+        int rc = s2_import_verify(zipPath.fileSystemRepresentation, indexPath.fileSystemRepresentation,
+                                  &plan, err, sizeof err);
+        if (rc == S2_IMPORT_OK) {
+            [lines addObject:L(@"game.zip + game.zmi: OK", @"game.zip + game.zmi: OK", @"game.zip + game.zmi: OK")];
+            [lines addObject:[NSString stringWithFormat:
+                L(@"  arquivo %@ · conteúdo %@ em %u arquivos",
+                  @"  file %@ · content %@ across %u files",
+                  @"  archivo %@ · contenido %@ en %u archivos"),
+                s2_fmt_bytes(plan.archive_size), s2_fmt_bytes(plan.payload_size), plan.entries_included]];
+            [lines addObject:[NSString stringWithFormat:L(@"  packs: %@", @"  packs: %@", @"  packs: %@"),
+                              s2_pack_list_text(&plan)]];
+        } else {
+            [lines addObject:L(@"game.zip + game.zmi: PROBLEMA", @"game.zip + game.zmi: PROBLEM", @"game.zip + game.zmi: PROBLEMA")];
+            [lines addObject:[NSString stringWithFormat:@"  %@",
+                              s2_import_error_text(rc, err[0] ? [NSString stringWithUTF8String:err] : @"")]];
+            [lines addObject:L(@"  Importe o ZIP do jogo de novo para reconstruir os dois arquivos.",
+                               @"  Import the game ZIP again to rebuild both files.",
+                               @"  Importa el ZIP del juego otra vez para reconstruir ambos archivos.")];
+        }
+        s2_import_free(&plan);
+    } else {
+        [lines addObject:L(@"game.zip + game.zmi: não encontrados", @"game.zip + game.zmi: not found", @"game.zip + game.zmi: no encontrados")];
+    }
+
     [lines addObject:@""];
     [lines addObject:ready ? L(@"Tudo pronto para jogar.", @"Everything is ready to play.", @"Todo listo para jugar.")
                            : L(@"Faltam arquivos obrigatórios (veja os ✗ acima).", @"Required files are missing (see the ✗ above).", @"Faltan archivos obligatorios (mira las ✗ de arriba).")];
@@ -2838,45 +2886,6 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     });
 }
 
-- (void)onVerifyArchive {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *base = s2_sims_base_dir();
-    NSString *zipPath = [base stringByAppendingPathComponent:@"game.zip"];
-    NSString *zmiPath = [base stringByAppendingPathComponent:@"game.zmi"];
-    if (![fm fileExistsAtPath:zipPath] || ![fm fileExistsAtPath:zmiPath]) {
-        zipPath = [[base stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zip"];
-        zmiPath = [[base stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zmi"];
-    }
-    if (![fm fileExistsAtPath:zipPath] || ![fm fileExistsAtPath:zmiPath]) {
-        [self showAlert:L(@"Nada para verificar", @"Nothing to verify", @"Nada que verificar")
-                message:L(@"Importe o ZIP do jogo primeiro.", @"Import the game ZIP first.", @"Importa el ZIP del juego primero.")];
-        return;
-    }
-    [self showProgress:L(@"Verificando o game.zip…", @"Checking game.zip…", @"Verificando game.zip…") detail:@"game.zip"];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        char err[512] = {0};
-        s2_import_plan plan;
-        int rc = s2_import_verify(zipPath.fileSystemRepresentation, zmiPath.fileSystemRepresentation, &plan, err, sizeof err);
-        NSString *report;
-        if (rc == S2_IMPORT_OK) {
-            report = [NSString stringWithFormat:
-                L(@"game.zip: íntegro (%@)\ngame.zmi: corresponde ao arquivo\nArquivos indexados: %u\nPacks: %@",
-                  @"game.zip: intact (%@)\ngame.zmi: matches the archive\nIndexed files: %u\nPacks: %@",
-                  @"game.zip: íntegro (%@)\ngame.zmi: corresponde al archivo\nArchivos indexados: %u\nPacks: %@"),
-                s2_fmt_bytes(plan.payload_size), plan.entries_included, s2_pack_list_text(&plan)];
-        } else {
-            report = s2_import_error_text(rc, err[0] ? [NSString stringWithUTF8String:err] : @"");
-        }
-        s2_import_free(&plan);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self hideProgress];
-            [self showAlert:(rc == S2_IMPORT_OK ? L(@"Verificação", @"Check", @"Verificación")
-                                                : L(@"Problemas encontrados", @"Problems found", @"Problemas encontrados"))
-                    message:report];
-        });
-    });
-}
-
 - (void)onBackupTapped {
     NSString *base = s2_sims_base_dir();
     NSError *profileError = nil;
@@ -2926,6 +2935,64 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     }
     [self reloadUI];
     [self shareFileURL:zipCopy];
+}
+
+- (void)onDeleteProfileTapped:(UIButton *)sender {
+    NSString *identifier = sender.accessibilityIdentifier;
+    if (!identifier || [identifier isEqualToString:S2DefaultSaveProfileID]) return;
+    NSString *base = s2_sims_base_dir();
+    NSError *indexError = nil;
+    NSDictionary *index = s2_load_save_profile_index(base, &indexError);
+    if (!index) {
+        [self showAlert:L(@"Perfis indisponíveis", @"Profiles unavailable", @"Perfiles no disponibles")
+                message:indexError.localizedDescription];
+        return;
+    }
+    NSString *name = s2_save_profile_name(index, identifier) ?: identifier;
+    NSString *dir = s2_save_profile_directory(base, identifier);
+    unsigned long long size = dir ? s2_dir_size(dir) : 0;
+    BOOL isActive = [index[@"activeProfileID"] isEqualToString:identifier];
+    NSString *activeNote = isActive
+        ? L(@"\n\nEle é o perfil ativo: o launcher volta para o perfil Padrão.",
+            @"\n\nIt is the active profile: the launcher switches back to Default.",
+            @"\n\nEs el perfil activo: el launcher vuelve al perfil Predeterminado.")
+        : @"";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:L(@"Excluir perfil", @"Delete profile", @"Eliminar perfil")
+        message:[NSString stringWithFormat:L(@"Isto apaga o perfil “%@” e os saves dele (%@). Não dá para desfazer.%@",
+                                            @"This deletes the profile “%@” and its saves (%@). It cannot be undone.%@",
+                                            @"Esto borra el perfil “%@” y sus partidas (%@). No se puede deshacer.%@"),
+                  name, s2_fmt_bytes(size), activeNote]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Cancelar", @"Cancel", @"Cancelar") style:UIAlertActionStyleCancel handler:nil]];
+    __weak Sims2LauncherViewController *weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:L(@"Excluir perfil", @"Delete profile", @"Eliminar perfil")
+                                           style:UIAlertActionStyleDestructive
+                                         handler:^(UIAlertAction *action) {
+        (void)action;
+        Sims2LauncherViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSMutableDictionary *updated = [index mutableCopy];
+        NSMutableArray<NSDictionary *> *profiles = [NSMutableArray array];
+        for (NSDictionary *profile in index[@"profiles"])
+            if (![profile[@"id"] isEqualToString:identifier]) [profiles addObject:profile];
+        updated[@"profiles"] = profiles;
+        if (isActive) updated[@"activeProfileID"] = S2DefaultSaveProfileID;
+        NSError *writeError = nil;
+        if (!s2_write_save_profile_index(base, updated, &writeError)) {
+            [strongSelf showAlert:L(@"Não deu para excluir", @"Could not delete", @"No se pudo eliminar")
+                          message:writeError.localizedDescription];
+            return;
+        }
+        if (dir) [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+        [strongSelf reloadUI];
+        [strongSelf refreshStatus];
+        [strongSelf showAlert:L(@"Perfil excluído", @"Profile deleted", @"Perfil eliminado")
+                      message:[NSString stringWithFormat:L(@"“%@” foi removido e %@ foram liberados.",
+                                                          @"“%@” was removed and %@ were freed.",
+                                                          @"“%@” se eliminó y se liberaron %@."),
+                               name, s2_fmt_bytes(size)]];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)onDeleteSaveTapped {

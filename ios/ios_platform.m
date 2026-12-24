@@ -64,14 +64,32 @@ void *void_android_window_acquire(uint32_t *serial) { return void_android_window
 void void_android_window_ack(uint32_t serial) { pthread_mutex_lock(&g_win_lock); g_window_acked = serial; pthread_mutex_unlock(&g_win_lock); }
 void void_android_screen_size(int *w, int *h) { if (w) *w = g_win_w; if (h) *h = g_win_h; }
 int void_android_display_size(int *w, int *h) { if (w) *w = g_win_w; if (h) *h = g_win_h; return 1; }
+static _Atomic int g_ui_scale_pending = -1;   /* valor pedido no launcher, -1 = nada */
 static _Atomic uint64_t g_perf_frames = 0;
 static _Atomic uint64_t g_fps_hud_frames = 0;
 static _Atomic int g_fps_hud_enabled = 0;
 static double g_perf_peak_mb = 0.0;
 void void_android_frame_presented(void) {
-    atomic_fetch_add_explicit(&g_perf_frames, 1, memory_order_relaxed);
+    uint64_t frame = atomic_fetch_add_explicit(&g_perf_frames, 1, memory_order_relaxed) + 1;
     if (atomic_load_explicit(&g_fps_hud_enabled, memory_order_relaxed))
         atomic_fetch_add_explicit(&g_fps_hud_frames, 1, memory_order_relaxed);
+
+    int pending = atomic_load_explicit(&g_ui_scale_pending, memory_order_relaxed);
+    if (pending < 100) return;
+    if (frame != 120 && frame != 600 && frame != 1800 && frame != 3600) return;
+    /* a UI do jogo ja existe nestes frames; o comando vai para a thread do jogo */
+    dispatch_async(dispatch_get_main_queue(), ^{
+        int value = atomic_load(&g_ui_scale_pending);
+        if (value < 100) return;
+        if (s2_ui_scale() == value) {
+            atomic_store(&g_ui_scale_pending, -1);
+            fprintf(stderr, "[ui-scale] frame=%llu value=%d already applied\n", (unsigned long long)frame, value);
+            return;
+        }
+        int accepted = s2_touch_ui_command(S2_UI_SCALE, (uint32_t)value);
+        fprintf(stderr, "[ui-scale] frame=%llu value=%d accepted=%d current=%d\n",
+                (unsigned long long)frame, value, accepted, s2_ui_scale());
+    });
 }
 
 static void start_perf_logger(NSString *baseSims) {
@@ -195,18 +213,14 @@ static void s2_apply_pack_settings(NSString *baseSims) {
     }
 }
 
-/* Aplica o tamanho de interface escolhido no launcher assim que o jogo aceita comandos. */
+/* Marca o tamanho de interface escolhido no launcher. A aplicacao acontece
+ * nos primeiros frames apresentados, quando a UI do jogo ja existe. */
 static void s2p_apply_startup_ui_scale(void) {
     NSInteger stored = [[NSUserDefaults standardUserDefaults] integerForKey:@"S2UIScalePercent"];
     if (stored < 100 || stored > 300) return;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        const useconds_t delays[] = { 8000000, 7000000, 8000000, 10000000 };
-        for (size_t i = 0; i < sizeof delays / sizeof delays[0]; ++i) {
-            usleep(delays[i]);
-            if (s2_ui_scale() == (int)stored) return;
-            s2_touch_ui_command(S2_UI_SCALE, (uint32_t)stored);
-        }
-    });
+    if (s2_ui_scale() == (int)stored) return;
+    atomic_store(&g_ui_scale_pending, (int)stored);
+    fprintf(stderr, "[ui-scale] pending=%ld current=%d\n", (long)stored, s2_ui_scale());
 }
 
 static void start_game_once(void) {
@@ -1029,6 +1043,7 @@ static NSString *s2p_keys_text(void) {
     if (value > 250) value = 250;
     slider.value = (float)value;
     self.uiScaleValue = value;
+    atomic_store(&g_ui_scale_pending, -1);
     [[NSUserDefaults standardUserDefaults] setInteger:value forKey:@"S2UIScalePercent"];
     self.uiScaleValueLabel.text = [NSString stringWithFormat:@"%d%%", value];
     [self updateUiScaleRowTitle];

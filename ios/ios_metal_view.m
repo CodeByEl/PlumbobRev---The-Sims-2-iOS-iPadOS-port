@@ -17,6 +17,10 @@ static void pulse_key(uint32_t vk) {
 @property (nonatomic, assign) BOOL scrollPitchMode;
 @property (nonatomic, assign) CGFloat scrollAccumX;
 @property (nonatomic, assign) CGFloat scrollAccumPitch;
+@property (nonatomic, assign) CGFloat scrollTotalX;
+@property (nonatomic, assign) CGFloat scrollTotalY;
+@property (nonatomic, assign) BOOL scrollAxisLocked;
+@property (nonatomic, assign) BOOL scrollAxisYaw;
 @property (nonatomic, assign) BOOL previewActive;
 @property (nonatomic, assign) BOOL previewTouchOnWorld;
 @property (nonatomic, assign) BOOL hasPreviewPt;
@@ -281,6 +285,9 @@ static void pulse_key(uint32_t vk) {
     // Angulo: se inclinar ao contrário, troque por -1.0
     const CGFloat PITCH_SIGN = 1.0;
     const CGFloat PITCH_SCALE = 2.2;
+    // Movimento necessario para decidir se o gesto gira ou da zoom. Evita girar
+    // a camera com o desvio horizontal que vem junto de um zoom.
+    const CGFloat AXIS_LOCK_DIST = 8.0;
 
     CGSize size = self.bounds.size;
     BOOL pitchAxis = self.scrollPitchMode || s2p_camera_modifier_held();
@@ -289,19 +296,32 @@ static void pulse_key(uint32_t vk) {
         self.scrollAccumY = 0.0;
         self.scrollAccumX = 0.0;
         self.scrollAccumPitch = 0.0;
+        self.scrollTotalX = 0.0;
+        self.scrollTotalY = 0.0;
+        self.scrollAxisLocked = NO;
         s2_touch_camera_contact(1);
     }
     if (rec.state == UIGestureRecognizerStateBegan || rec.state == UIGestureRecognizerStateChanged) {
         CGPoint delta = [rec translationInView:self];
         [rec setTranslation:CGPointZero inView:self];
 
-        if (fabs(delta.x) > 0.01 && size.width > 0) {
-            self.scrollAccumX += YAW_SIGN * delta.x;
-            float radians = (float)(self.scrollAccumX / size.width) * YAW_SCALE;
-            if (fabsf(radians) >= 0.0012f && s2_touch_camera(0.0f, 0.0f, radians, 0.0f, 0.0f))
-                self.scrollAccumX = 0.0;
+        if (!self.scrollAxisLocked) {
+            self.scrollTotalX += delta.x;
+            self.scrollTotalY += delta.y;
+            if (hypot(self.scrollTotalX, self.scrollTotalY) < AXIS_LOCK_DIST) return;
+            self.scrollAxisLocked = YES;
+            self.scrollAxisYaw = fabs(self.scrollTotalX) > fabs(self.scrollTotalY);
+            return;
         }
-        if (fabs(delta.y) > 0.01) {
+
+        if (self.scrollAxisYaw) {
+            if (fabs(delta.x) > 0.01 && size.width > 0) {
+                self.scrollAccumX += YAW_SIGN * delta.x;
+                float radians = (float)(self.scrollAccumX / size.width) * YAW_SCALE;
+                if (fabsf(radians) >= 0.0012f && s2_touch_camera(0.0f, 0.0f, radians, 0.0f, 0.0f))
+                    self.scrollAccumX = 0.0;
+            }
+        } else if (fabs(delta.y) > 0.01) {
             if (pitchAxis && size.height > 0) {
                 self.scrollAccumPitch += PITCH_SIGN * delta.y;
                 float pitch = (float)(-self.scrollAccumPitch / size.height) * PITCH_SCALE;
@@ -324,6 +344,9 @@ static void pulse_key(uint32_t vk) {
         self.scrollAccumY = 0.0;
         self.scrollAccumX = 0.0;
         self.scrollAccumPitch = 0.0;
+        self.scrollTotalX = 0.0;
+        self.scrollTotalY = 0.0;
+        self.scrollAxisLocked = NO;
         s2_touch_camera_contact(0);
     }
 }

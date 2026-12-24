@@ -8,6 +8,14 @@ PlumbobRev adds a native game launcher, on-device file and save management, name
 
 > **Legal notice:** This repository does not include copyrighted game assets, textures, executables, or EA binaries. You must supply files from your own legal copy of **The Sims 2: Legacy Collection**, Steam build `18015495` (April 10, 2025).
 
+## Requirements
+
+- iPadOS or iOS 15 or later, on a device with a Metal GPU. **iPad is the target device.**
+- Your own legal copy of **The Sims 2: Legacy Collection** (Steam build `18015495`). No game files are included.
+- **iPhone works, but it is not the target.** The game interface was designed for a tablet, so on a
+  phone raise **Game interface size** in the launcher (Settings tab) or the 📐 row in the in-game
+  panel to 150% or more.
+
 ## Screenshots
 
 | In-game | In-game | In-game |
@@ -26,6 +34,7 @@ PlumbobRev adds a native game launcher, on-device file and save management, name
 - **Placement controls:** On-screen controls for adjusting placement height, rotating, confirming, and cancelling.
 - **Performance diagnostics:** An optional live FPS counter in the game's upper-left corner, plus optional FPS, memory, and thermal reporting in `perf.log`.
 - **Render resolution:** Choose native resolution or 75%, 50%, and 25% render scale in launcher settings. The selection applies the next time the game starts.
+- **Interface size:** The port already carried the same UI scale the Android build exposes (`S2_UI_SCALE`, 100 to 300 percent). It is now a slider in two places, the in-game 📐 row and the launcher's Settings tab, with a reset to the default 100%. The in-game one applies live; the launcher one is applied a few seconds after the game starts.
 - **Localized preferences:** Launcher interface and language selection for Portuguese, English, and Spanish.
 - **App packaging:** The IPA package includes launcher music and license notices.
 

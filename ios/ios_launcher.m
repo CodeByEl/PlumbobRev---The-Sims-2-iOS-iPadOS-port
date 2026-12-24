@@ -777,6 +777,8 @@ static NSString *s2_plan_summary_text(const s2_import_plan *plan) {
 @property (nonatomic, strong) UISwitch *perfSwitch;
 @property (nonatomic, strong) UISwitch *fpsHudSwitch;
 @property (nonatomic, strong) UISegmentedControl *resolutionControl;
+@property (nonatomic, strong) UILabel *uiScaleLabel;
+@property (nonatomic, strong) UISlider *uiScaleSlider;
 @property (nonatomic, strong) NSMutableSet<NSString *> *disabledPacks;
 @property (nonatomic, strong) NSArray<NSString *> *langCodes;
 @property (nonatomic, assign) NSInteger tab;
@@ -1544,6 +1546,34 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     }
     [self.resolutionControl addTarget:self action:@selector(onResolutionChanged) forControlEvents:UIControlEventValueChanged];
 
+    NSInteger storedUiScale = [[NSUserDefaults standardUserDefaults] integerForKey:@"S2UIScalePercent"];
+    if (storedUiScale < 100 || storedUiScale > 300) storedUiScale = 100;
+    self.uiScaleLabel = [[UILabel alloc] init];
+    self.uiScaleLabel.font = [UIFont systemFontOfSize:13];
+    self.uiScaleLabel.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.85];
+    self.uiScaleLabel.numberOfLines = 0;
+    self.uiScaleLabel.text = [NSString stringWithFormat:
+        L(@"Tamanho da interface do jogo: %ld%% (aplica ao iniciar)",
+          @"Game interface size: %ld%% (applies next game launch)",
+          @"Tamaño de la interfaz del juego: %ld%% (se aplica al iniciar)"), (long)storedUiScale];
+    self.uiScaleSlider = [[UISlider alloc] init];
+    self.uiScaleSlider.minimumValue = 100.0f;
+    self.uiScaleSlider.maximumValue = 250.0f;
+    self.uiScaleSlider.value = (float)storedUiScale;
+    self.uiScaleSlider.continuous = NO;
+    [self.uiScaleSlider addTarget:self action:@selector(onUiScaleChanged:) forControlEvents:UIControlEventValueChanged];
+    UILabel *uiScaleHint = [[UILabel alloc] init];
+    uiScaleHint.text = L(@"No iPhone, 150% ou mais deixa a interface do jogo confortável. No iPad, 100% a 125% costuma bastar.",
+                         @"On iPhone, 150% or more makes the game interface comfortable. On iPad, 100% to 125% is usually enough.",
+                         @"En iPhone, 150% o más hace cómoda la interfaz del juego. En iPad, 100% a 125% suele bastar.");
+    uiScaleHint.font = [UIFont systemFontOfSize:12];
+    uiScaleHint.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.60];
+    uiScaleHint.numberOfLines = 0;
+    UIButton *uiScaleResetBtn = [self makeActionBtn:L(@"Restaurar tamanho padrão (100%)", @"Reset to default size (100%)", @"Restaurar tamaño predeterminado (100%)")
+                                                 bg:[[UIColor whiteColor] colorWithAlphaComponent:0.12]
+                                                 fg:[UIColor whiteColor]
+                                             action:@selector(onUiScaleResetTapped)];
+
     unsigned long long cacheBytes = s2_dir_size(s2_shader_cache_dir())
                                   + s2_dir_size([base stringByAppendingPathComponent:@"boot.log"])
                                   + s2_dir_size([base stringByAppendingPathComponent:@"perf.log"]);
@@ -1551,7 +1581,8 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
                                                bg:[UIColor colorWithRed:0.62 green:0.28 blue:0.22 alpha:1.0]
                                                fg:[UIColor whiteColor]
                                            action:@selector(onClearCacheTapped)];
-    [root addArrangedSubview:[self makeCard:L(@"IDIOMA E PREFERÊNCIAS", @"LANGUAGE AND PREFERENCES", @"IDIOMA Y PREFERENCIAS") content:@[self.langControl, perfRow, fpsHudRow, resolutionLabel, self.resolutionControl, clearCacheBtn]]];
+    [root addArrangedSubview:[self makeCard:L(@"IDIOMA E PREFERÊNCIAS", @"LANGUAGE AND PREFERENCES", @"IDIOMA Y PREFERENCIAS") content:@[self.langControl, perfRow, fpsHudRow, resolutionLabel, self.resolutionControl,
+                                self.uiScaleLabel, self.uiScaleSlider, uiScaleHint, uiScaleResetBtn, clearCacheBtn]]];
 
     // Card 2: Expansões com botão de excluir (aba Expansões)
     NSMutableArray<UIView *> *expViews = [NSMutableArray array];
@@ -2202,6 +2233,30 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     [lines addObject:ready ? L(@"Tudo pronto para jogar.", @"Everything is ready to play.", @"Todo listo para jugar.")
                            : L(@"Faltam arquivos obrigatórios (veja os ✗ acima).", @"Required files are missing (see the ✗ above).", @"Faltan archivos obligatorios (mira las ✗ de arriba).")];
     return [lines componentsJoinedByString:@"\n"];
+}
+
+- (void)updateUiScaleLabel {
+    NSInteger value = [[NSUserDefaults standardUserDefaults] integerForKey:@"S2UIScalePercent"];
+    if (value < 100 || value > 300) value = 100;
+    self.uiScaleLabel.text = [NSString stringWithFormat:
+        L(@"Tamanho da interface do jogo: %ld%% (aplica ao iniciar)",
+          @"Game interface size: %ld%% (applies next game launch)",
+          @"Tamaño de la interfaz del juego: %ld%% (se aplica al iniciar)"), (long)value];
+}
+
+- (void)onUiScaleChanged:(UISlider *)slider {
+    NSInteger value = (NSInteger)((slider.value / 25.0f) + 0.5f) * 25;
+    if (value < 100) value = 100;
+    if (value > 250) value = 250;
+    slider.value = (float)value;
+    [[NSUserDefaults standardUserDefaults] setInteger:value forKey:@"S2UIScalePercent"];
+    [self updateUiScaleLabel];
+}
+
+- (void)onUiScaleResetTapped {
+    [[NSUserDefaults standardUserDefaults] setInteger:100 forKey:@"S2UIScalePercent"];
+    self.uiScaleSlider.value = 100.0f;
+    [self updateUiScaleLabel];
 }
 
 - (void)onRecheckFiles {

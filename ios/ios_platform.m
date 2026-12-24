@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 int void_game_main(const char *game, const char *data, const char *images, int selftest);
 void void_process_exit(uint32_t code, int run_detach);
@@ -194,6 +195,20 @@ static void s2_apply_pack_settings(NSString *baseSims) {
     }
 }
 
+/* Aplica o tamanho de interface escolhido no launcher assim que o jogo aceita comandos. */
+static void s2p_apply_startup_ui_scale(void) {
+    NSInteger stored = [[NSUserDefaults standardUserDefaults] integerForKey:@"S2UIScalePercent"];
+    if (stored < 100 || stored > 300) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        const useconds_t delays[] = { 8000000, 7000000, 8000000, 10000000 };
+        for (size_t i = 0; i < sizeof delays / sizeof delays[0]; ++i) {
+            usleep(delays[i]);
+            if (s2_ui_scale() == (int)stored) return;
+            s2_touch_ui_command(S2_UI_SCALE, (uint32_t)stored);
+        }
+    });
+}
+
 static void start_game_once(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -269,6 +284,7 @@ static void start_game_once(void) {
         snprintf(cmdline, sizeof(cmdline), "\"%s/Sims2EP9.exe\"", g_images_dir);
         void_command_line = cmdline;
         pthread_create(&g_game_thread, NULL, game_thread_main, NULL);
+        s2p_apply_startup_ui_scale();
     });
 }
 
@@ -1013,6 +1029,7 @@ static NSString *s2p_keys_text(void) {
     if (value > 250) value = 250;
     slider.value = (float)value;
     self.uiScaleValue = value;
+    [[NSUserDefaults standardUserDefaults] setInteger:value forKey:@"S2UIScalePercent"];
     self.uiScaleValueLabel.text = [NSString stringWithFormat:@"%d%%", value];
     [self updateUiScaleRowTitle];
     if (!s2_touch_ui_command(S2_UI_SCALE, (uint32_t)value))

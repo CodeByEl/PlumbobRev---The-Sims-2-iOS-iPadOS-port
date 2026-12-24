@@ -311,6 +311,10 @@ static void pulse_key(uint32_t vk) {
             if (hypot(self.scrollTotalX, self.scrollTotalY) < AXIS_LOCK_DIST) return;
             self.scrollAxisLocked = YES;
             self.scrollAxisYaw = fabs(self.scrollTotalX) > fabs(self.scrollTotalY);
+            ilog("[scroll] eixo=%s dx=%.1f dy=%.1f pitch=%d",
+                 self.scrollAxisYaw ? "giro" : "zoom/angulo",
+                 (double)self.scrollTotalX, (double)self.scrollTotalY,
+                 self.scrollPitchMode || s2p_camera_modifier_held());
             return;
         }
 

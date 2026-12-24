@@ -2404,6 +2404,8 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
 - (void)checkForUpdatesUserInitiated:(BOOL)manual {
     if (self.updateCheckInFlight) return;
     if (!manual) {
+        NSDate *snooze = [[NSUserDefaults standardUserDefaults] objectForKey:@"S2UpdateSnoozeUntil"];
+        if (snooze && [snooze timeIntervalSinceNow] > 0) return;
         NSDate *last = [[NSUserDefaults standardUserDefaults] objectForKey:@"S2UpdateLastCheck"];
         if (last && -[last timeIntervalSinceNow] < 900) return;
     }
@@ -2436,7 +2438,7 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
             if (newer) {
                 NSString *skipped = [[NSUserDefaults standardUserDefaults] stringForKey:@"S2SkippedUpdateTag"];
                 if (manual || ![skipped isEqualToString:tag])
-                    [self_ presentUpdateNoticeWithTag:tag page:page current:current];
+                    [self_ presentUpdateNoticeWithTag:tag page:page current:current preview:NO];
                 return;
             }
             if (!manual) return;
@@ -2457,16 +2459,28 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     [task resume];
 }
 
-- (void)presentUpdateNoticeWithTag:(NSString *)tag page:(NSString *)page current:(NSString *)current {
+- (void)presentUpdateNoticeWithTag:(NSString *)tag
+                              page:(NSString *)page
+                           current:(NSString *)current
+                           preview:(BOOL)preview {
     if (self.presentedViewController) return;
+    if (!preview) [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"S2UpdateSnoozeUntil"];
     S2UpdateNoticeController *notice = [[S2UpdateNoticeController alloc] init];
     notice.latestTag = tag;
     notice.currentVersion = current;
     notice.modalPresentationStyle = UIModalPresentationOverFullScreen;
     notice.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
     notice.onClose = ^(BOOL openPage, BOOL skip) {
-        if (skip && tag.length)
-            [[NSUserDefaults standardUserDefaults] setObject:tag forKey:@"S2SkippedUpdateTag"];
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        if (!preview) {
+            if (skip && tag.length) {
+                [defaults setObject:tag forKey:@"S2SkippedUpdateTag"];
+                [defaults removeObjectForKey:@"S2UpdateSnoozeUntil"];
+            } else if (!openPage) {
+                /* "Not now": volta a avisar uma hora depois. */
+                [defaults setObject:[NSDate dateWithTimeIntervalSinceNow:3600] forKey:@"S2UpdateSnoozeUntil"];
+            }
+        }
         if (openPage && page.length)
             [[UIApplication sharedApplication] openURL:[NSURL URLWithString:page] options:@{} completionHandler:nil];
     };
@@ -2482,7 +2496,8 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     NSString *current = S2CurrentVersion();
     [self presentUpdateNoticeWithTag:S2PreviewVersion(current)
                                 page:@"https://github.com/CodeByEl/codebyel/releases"
-                             current:current];
+                             current:current
+                             preview:YES];
 }
 
 - (void)updateUiScaleLabel {

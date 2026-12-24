@@ -36,7 +36,7 @@ PlumbobRev adds a native game launcher, on-device file and save management, name
 - **Render resolution:** Choose native resolution or 75%, 50%, and 25% render scale in launcher settings. The selection applies the next time the game starts.
 - **Interface size:** The port already carried the same UI scale the Android build exposes (`S2_UI_SCALE`, 100 to 300 percent). It is now a slider in two places, the in-game 📐 row and the launcher's Settings tab, with a reset to the default 100%. The in-game one applies live; the launcher one is applied a few seconds after the game starts.
 - **Localized preferences:** Launcher interface and language selection for Portuguese, English, and Spanish.
-- **Update notice:** The launcher asks GitHub for the latest release and, when it is newer than the installed build, shows a card with the two version numbers and a button that opens the release page. It can be dismissed per version, and a manual check lives in Settings.
+- **Update notice:** The launcher asks GitHub for the latest release and, when it is newer than the installed build, shows a card with the two version numbers and a button that opens the release page. *Not now* hides it for an hour; *Don't remind me again* hides it for that version only. A manual check lives in Settings.
 - **App packaging:** The IPA package includes launcher music and license notices.
 
 ## How the iOS port works

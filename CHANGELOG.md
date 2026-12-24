@@ -10,7 +10,7 @@
 - Zero-extraction `game.zip` + `game.zmi` mounting and ASTC 4x4 texture cache support.
 - iPadOS Game Mode (`GCSupportsGameMode`), Game app category, custom app icon, and clean `The_Sims_2_iOS_Lite_v1.0.0.ipa` packaging without bundled EA binaries.
 
-## v2.0.1 — PlumbobRev (2026-12-24)
+## v2.0.1 — PlumbobRev (2026-12-25)
 
 ### Added
 - **Version in the launcher:** the Home signature card shows `PlumbobRev v2.0.1 · build 20001` plus the compile stamp (`built Dec 24 2026 …`), so two IPAs can be told apart without guessing.

@@ -34,11 +34,11 @@ python -X utf8 -B tools/lift_sims2.py --jobs 8
 # Compile static ARM64 library (libsims2_ios.a)
 python -X utf8 -B tools/build_ios.py --jobs 8
 
-# Link with ANGLE & package clean The_Sims_2_iOS_Lite_v1.0.0.ipa (no EA binaries bundled)
+# Link with ANGLE & package a clean PlumbobRev_v<version>.ipa (no EA binaries bundled)
 python -X utf8 -B tools/package_ios.py
 ```
 
-The final IPA is written to `build/ios-arm64/The_Sims_2_iOS_Lite_v1.0.0.ipa`. For fast iterative host/UI rebuilds (~2 seconds):
+The final IPA is written to `build/ios-arm64/PlumbobRev_v<version>.ipa`. For fast iterative host/UI rebuilds (~2 seconds):
 
 ```bash
 ./tools/rebuild_ios.sh

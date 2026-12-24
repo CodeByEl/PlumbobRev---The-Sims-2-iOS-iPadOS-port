@@ -1951,7 +1951,11 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
                                          size:12 weight:UIFontWeightRegular
                                         color:[[UIColor whiteColor] colorWithAlphaComponent:0.50]
                                   lineSpacing:0 alignment:NSTextAlignmentCenter];
-    [root addArrangedSubview:[self makeCard:@"" content:@[madeBy, versionLine]]];
+    UILabel *builtLine = [self makeBodyLabel:[NSString stringWithFormat:@"built %s %s", __DATE__, __TIME__]
+                                        size:11 weight:UIFontWeightRegular
+                                       color:[[UIColor whiteColor] colorWithAlphaComponent:0.35]
+                                 lineSpacing:0 alignment:NSTextAlignmentCenter];
+    [root addArrangedSubview:[self makeCard:@"" content:@[madeBy, versionLine, builtLine]]];
 
     NSMutableArray<UIView *> *cards = [NSMutableArray array];
     for (UIView *v in root.arrangedSubviews) if ([v.subviews.firstObject isKindOfClass:UIVisualEffectView.class]) [cards addObject:v];

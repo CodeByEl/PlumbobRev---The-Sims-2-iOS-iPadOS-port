@@ -35,9 +35,9 @@ def main():
         if src.is_file():
             shutil.copy2(src, app_dir / dst_name)
 
-    version = os.environ.get("PLUMBOBREV_VERSION", "2.0.2").strip()
+    version = os.environ.get("PLUMBOBREV_VERSION", "2.0.1").strip()
     major, minor, patch = (version.split(".") + ["0", "0"])[:3]
-    build = "%d%02d%02d" % (int(major), int(minor), int(patch))
+    build = os.environ.get("PLUMBOBREV_BUILD", "%d%02d%02d" % (int(major), int(minor), int(patch))).strip()
 
     info = {
         "CFBundleDevelopmentRegion": "en",
@@ -53,6 +53,7 @@ def main():
         "LSRequiresIPhoneOS": True,
         "MinimumOSVersion": "15.0",
         "UIDeviceFamily": list([1, 2]),
+        "UISupportedInterfaceOrientations": ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"],
         "UISupportedInterfaceOrientations~ipad": ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"],
         "UIRequiresFullScreen": True,
         "UIStatusBarHidden": True,

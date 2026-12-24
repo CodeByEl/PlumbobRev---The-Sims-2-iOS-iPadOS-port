@@ -10,33 +10,28 @@
 - Zero-extraction `game.zip` + `game.zmi` mounting and ASTC 4x4 texture cache support.
 - iPadOS Game Mode (`GCSupportsGameMode`), Game app category, custom app icon, and clean `The_Sims_2_iOS_Lite_v1.0.0.ipa` packaging without bundled EA binaries.
 
-## v2.0.2 — PlumbobRev (2026-12-23)
+## v2.0.1 — PlumbobRev (2026-12-24)
+
+### Added
+- **Version in the launcher:** the Home signature card shows `PlumbobRev v2.0.1 · build 20001` plus the compile stamp (`built Dec 24 2026 …`), so two IPAs can be told apart without guessing.
+- **Delete save:** a destructive "Delete active profile save" action in the saves card. It asks for confirmation, names the profile and the size that will be erased, and reminds you to back up first. Language and disabled-pack choices are kept.
+- **Delete save profile:** every non-default profile row has a trash button that removes the profile from the index and deletes its folder, switching back to Default when the removed profile was the active one.
+- **Expansion needs a new save:** the Expansions tab and the pack import result warn that the game records which packs a save uses when the save is created, so a newly enabled pack only applies to a new save or neighborhood.
+- **In-game HUD:** `💾` updates the save snapshot and `📖` opens the key reference sheet with the same groups the launcher shows.
 
 ### Changed
 - **One file check instead of two:** the Home tab had "Check files again" (silent) and "Verify game.zip integrity" (a popup full of payload numbers). They are now a single **Check files** action that reports every required file with its size, the packs in the index, the packs installed as loose folders, the free space and the integrity result for `game.zip` + `game.zmi`.
-- **In-game toolbar became a sidebar:** the top-right icons are now a vertical panel that expands downwards and collapses upwards, and every row shows the icon **and** its name (Orbit, Rotate camera, Pause, Speed 1x/2x/3x, Keyboard, Save, Keys) in the launcher language.
-
-### Added
-- **Delete save profile:** each non-default profile row has a trash button that removes the profile from the index and deletes its folder, switching back to Default when the removed profile was the active one.
+- **In-game toolbar became a sidebar:** the top-right icons are now a vertical panel that expands downwards and collapses upwards, and every row shows the icon **and** its name (Orbit, Rotate camera, Pause, Speed 1x/2x/3x, Keyboard, Save, Keys) in the launcher language. On short screens, such as an iPhone in landscape, the rows are narrower and the panel starts collapsed.
+- **iPhone orientation:** the Info.plist now declares landscape-only for iPhone as well; before, only the iPad key existed and iOS allowed portrait on iPhone.
+- **Version metadata:** `CFBundleShortVersionString` moved from `0.5.0` to `2.0.1`, with `CFBundleVersion` derived from it and `PLUMBOBREV_VERSION` / `PLUMBOBREV_BUILD` overrides for CI. `CFBundleLocalizations` declares `en`, `pt-BR` and `es`.
 
 ### Fixed
 - **Profile rows show their state:** each row now carries its size (`1,2 GB`) or `empty`, so deleting a save is visible instead of leaving the row unchanged.
 
 ### Removed
-- **Leave-to-launcher button:** the port cannot hand control back to the launcher without closing the app, and the system gesture already does that, so the `🏠` row was dropped. The `👁` hide button also went away, since the panel itself collapses.
-
-## v2.0.1 — PlumbobRev (2026-12-23)
-
-### Added
-- **Version in the launcher:** the Home signature card now shows `PlumbobRev v2.0.1 · build 20001`, read from the bundle, so a build can be identified without guessing.
-- **Delete save:** a destructive "Excluir save do perfil ativo" action in the saves card. It asks for confirmation, states the profile name and the size that will be erased, and reminds you to back up first. Language and disabled-pack choices are kept.
-- **Expansion needs a new save:** the Expansions tab and the pack import result now warn that the game records which packs a save uses when the save is created, so a newly enabled pack only applies to a new save or neighborhood.
-- **In-game HUD:** `🏠` leaves the game (asks for confirmation, then warns that the game was not saved and offers "Salvar e sair", "Sair sem salvar" or Cancel), `💾` updates the save snapshot, and `📖` opens the key reference sheet with the same groups the launcher shows.
-
-### Changed
-- **"Verificar arquivos novamente" answers back:** it used to only refresh the labels. It now shows a report with each required file and its size, the packs in the index, the packs installed as loose folders, the free space and the final verdict.
-- **HUD cleanup:** the wall-visibility button was removed — it sent `HOME`, which has no binding in the game. The remaining buttons (`🎥` orbit, `↻` rotate, `⏸` pause, `1x`/`2x`/`3x`, `⌨️` keyboard, `👁` hide) all map to working shortcuts.
-- **Version metadata:** `CFBundleShortVersionString` moved from `0.5.0` to `2.0.1` with `CFBundleVersion` derived from it (`MAJOR*10000 + MINOR*100 + PATCH`) and a `PLUMBOBREV_VERSION` override for CI. `CFBundleLocalizations` now declares `en`, `pt-BR` and `es`.
+- **Wall-visibility button:** it sent `HOME`, which the game does not bind.
+- **Leave-to-launcher button:** the port cannot hand control back to the launcher without closing the app, and the system gesture already does that.
+- **Hide (`👁`) button:** the sidebar collapses instead.
 
 ### Notes
 - The save snapshot copies what the game has already written to disk. Progress that only exists in memory still requires the game's own Save.

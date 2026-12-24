@@ -465,6 +465,8 @@ static NSString *s2p_keys_text(void) {
 @property (nonatomic, strong) UIStackView *toolbar;
 @property (nonatomic, strong) UIStackView *hudRows;
 @property (nonatomic, strong) UIButton *hudToggle;
+@property (nonatomic, strong) NSMutableArray<NSLayoutConstraint *> *hudWidthConstraints;
+@property (nonatomic) BOOL hudLayoutApplied;
 @property (nonatomic, strong) UIButton *orbitBtn;
 @property (nonatomic, strong) UIStackView *placementStack;
 @property (nonatomic, strong) UILabel *placementCostLabel;
@@ -512,7 +514,10 @@ static NSString *s2p_keys_text(void) {
     configuration.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
     button.configuration = configuration;
     [button addTarget:self action:@selector(onHudBtn:) forControlEvents:UIControlEventTouchUpInside];
-    [button.widthAnchor constraintEqualToConstant:178].active = YES;
+    if (!self.hudWidthConstraints) self.hudWidthConstraints = [NSMutableArray array];
+    NSLayoutConstraint *width = [button.widthAnchor constraintEqualToConstant:178.0];
+    width.active = YES;
+    [self.hudWidthConstraints addObject:width];
     return button;
 }
 
@@ -581,6 +586,23 @@ static NSString *s2p_keys_text(void) {
     return b;
 }
 
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.hudLayoutApplied) return;
+    self.hudLayoutApplied = YES;
+
+    CGSize size = self.view.bounds.size;
+    BOOL compact = size.height < 500.0;
+    CGFloat rowWidth = compact ? MIN(152.0, size.width * 0.42) : 178.0;
+    for (NSLayoutConstraint *constraint in self.hudWidthConstraints) constraint.constant = rowWidth;
+
+    CGFloat rowsHeight = self.hudRows.arrangedSubviews.count * 34.0;
+    if (compact || rowsHeight > size.height * 0.55) {
+        self.hudRows.hidden = YES;
+        [self updateHudToggleTitle];
+    }
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.activeHidCodes = [NSMutableSet set];
@@ -614,7 +636,10 @@ static NSString *s2p_keys_text(void) {
 
     self.hudToggle = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.hudToggle addTarget:self action:@selector(onToggleHudPanel) forControlEvents:UIControlEventTouchUpInside];
-    [self.hudToggle.widthAnchor constraintEqualToConstant:178].active = YES;
+    if (!self.hudWidthConstraints) self.hudWidthConstraints = [NSMutableArray array];
+    NSLayoutConstraint *toggleWidth = [self.hudToggle.widthAnchor constraintEqualToConstant:178.0];
+    toggleWidth.active = YES;
+    [self.hudWidthConstraints addObject:toggleWidth];
     [self updateHudToggleTitle];
 
     self.toolbar = [[UIStackView alloc] initWithArrangedSubviews:@[self.hudToggle, self.hudRows]];

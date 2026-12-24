@@ -204,6 +204,35 @@ static NSString *L(NSString *pt, NSString *en, NSString *es) {
     return pt;
 }
 
+static NSString *S2CurrentVersion(void) {
+    NSString *version = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    return version.length ? version : @"0";
+}
+
+/* Compara numeros por componente. Tags sem numero ("jogo") nunca contam como mais novas. */
+static BOOL S2VersionIsNewer(NSString *candidate, NSString *current) {
+    NSString *a = candidate.lowercaseString, *b = current.lowercaseString;
+    if ([a hasPrefix:@"v"]) a = [a substringFromIndex:1];
+    if ([b hasPrefix:@"v"]) b = [b substringFromIndex:1];
+    NSArray<NSString *> *left = [a componentsSeparatedByString:@"."];
+    NSArray<NSString *> *right = [b componentsSeparatedByString:@"."];
+    NSUInteger count = MAX(left.count, right.count);
+    for (NSUInteger i = 0; i < count; ++i) {
+        NSInteger l = 0, r = 0;
+        if (![[NSScanner scannerWithString:(i < left.count ? left[i] : @"0")] scanInteger:&l]) return NO;
+        if (![[NSScanner scannerWithString:(i < right.count ? right[i] : @"0")] scanInteger:&r]) return NO;
+        if (l != r) return l > r;
+    }
+    return NO;
+}
+
+static NSString *S2PreviewVersion(NSString *version) {
+    NSMutableArray<NSString *> *parts = [[version componentsSeparatedByString:@"."] mutableCopy];
+    if (parts.count < 2) return [version stringByAppendingString:@".1"];
+    parts[parts.count - 1] = [NSString stringWithFormat:@"%ld", (long)([parts.lastObject integerValue] + 1)];
+    return [parts componentsJoinedByString:@"."];
+}
+
 static unsigned long long s2_free_disk_bytes(void) {
     NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfFileSystemForPath:s2_sims_base_dir() error:nil];
     return [attrs[NSFileSystemFreeSize] unsignedLongLongValue];
@@ -779,6 +808,7 @@ static NSString *s2_plan_summary_text(const s2_import_plan *plan) {
 @property (nonatomic, strong) UISegmentedControl *resolutionControl;
 @property (nonatomic, strong) UILabel *uiScaleLabel;
 @property (nonatomic, strong) UISlider *uiScaleSlider;
+@property (nonatomic, assign) BOOL updateCheckInFlight;
 @property (nonatomic, strong) NSMutableSet<NSString *> *disabledPacks;
 @property (nonatomic, strong) NSArray<NSString *> *langCodes;
 @property (nonatomic, assign) NSInteger tab;
@@ -808,6 +838,128 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     NSString *label = detail ? [NSString stringWithUTF8String:detail] : @"";
     [launcher updateProgress:(float)fraction detail:label ?: @""];
 }
+
+@interface S2UpdateNoticeController : UIViewController
+@property (nonatomic, copy) NSString *latestTag;
+@property (nonatomic, copy) NSString *currentVersion;
+@property (nonatomic, copy) void (^onClose)(BOOL openPage, BOOL skip);
+@end
+
+@implementation S2UpdateNoticeController {
+    UIButton *_skipBox;
+    BOOL _skipChecked;
+}
+
+- (UIButton *)buttonWithTitle:(NSString *)title background:(UIColor *)background action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *configuration = [UIButtonConfiguration plainButtonConfiguration];
+    configuration.contentInsets = NSDirectionalEdgeInsetsMake(12, 16, 12, 16);
+    configuration.baseForegroundColor = [UIColor whiteColor];
+    configuration.background.backgroundColor = background;
+    configuration.background.cornerRadius = 12;
+    configuration.attributedTitle = [[NSAttributedString alloc]
+        initWithString:title
+            attributes:@{NSFontAttributeName: [UIFont boldSystemFontOfSize:15],
+                         NSForegroundColorAttributeName: [UIColor whiteColor]}];
+    button.configuration = configuration;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (UILabel *)label:(NSString *)text size:(CGFloat)size weight:(UIFontWeight)weight alpha:(CGFloat)alpha {
+    UILabel *label = [[UILabel alloc] init];
+    label.text = text;
+    label.font = [UIFont systemFontOfSize:size weight:weight];
+    label.textColor = [[UIColor whiteColor] colorWithAlphaComponent:alpha];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.numberOfLines = 0;
+    return label;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.72];
+
+    UIView *card = [[UIView alloc] init];
+    card.backgroundColor = [UIColor colorWithRed:0.10 green:0.14 blue:0.24 alpha:1.0];
+    card.layer.cornerRadius = 18;
+    card.layer.borderWidth = 1;
+    card.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.14].CGColor;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:card];
+
+    UILabel *badge = [self label:@"🎉" size:38 weight:UIFontWeightRegular alpha:1.0];
+    UILabel *title = [self label:L(@"Boa notícia!", @"Good news!", @"¡Buenas noticias!")
+                            size:20 weight:UIFontWeightBold alpha:1.0];
+    UILabel *message = [self label:L(@"Uma nova versão do PlumbobRev está disponível no GitHub.",
+                                     @"A new version of PlumbobRev is available on GitHub.",
+                                     @"Hay una nueva versión de PlumbobRev disponible en GitHub.")
+                             size:14 weight:UIFontWeightRegular alpha:0.85];
+    UILabel *versions = [self label:[NSString stringWithFormat:
+                                        L(@"Instalada %@ · Nova %@", @"Installed %@ · New %@", @"Instalada %@ · Nueva %@"),
+                                        self.currentVersion, self.latestTag]
+                              size:12 weight:UIFontWeightRegular alpha:0.55];
+
+    _skipBox = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_skipBox setImage:[UIImage systemImageNamed:@"square"] forState:UIControlStateNormal];
+    [_skipBox setTitle:L(@"  Não avisar novamente", @"  Don't remind me again", @"  No avisar de nuevo")
+              forState:UIControlStateNormal];
+    _skipBox.tintColor = [[UIColor whiteColor] colorWithAlphaComponent:0.75];
+    [_skipBox setTitleColor:[[UIColor whiteColor] colorWithAlphaComponent:0.75] forState:UIControlStateNormal];
+    _skipBox.titleLabel.font = [UIFont systemFontOfSize:13];
+    _skipBox.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    [_skipBox addTarget:self action:@selector(onToggleSkip) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *update = [self buttonWithTitle:L(@"Atualizar no GitHub", @"Update on GitHub", @"Actualizar en GitHub")
+                                  background:[UIColor colorWithRed:0.20 green:0.42 blue:0.82 alpha:1.0]
+                                      action:@selector(onUpdate)];
+    UIButton *later = [self buttonWithTitle:L(@"Agora não", @"Not now", @"Ahora no")
+                                 background:[[UIColor whiteColor] colorWithAlphaComponent:0.14]
+                                     action:@selector(onLater)];
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[badge, title, message, versions, _skipBox, update, later]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 10;
+    stack.alignment = UIStackViewAlignmentFill;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [stack setCustomSpacing:4 afterView:badge];
+    [stack setCustomSpacing:18 afterView:versions];
+    [card addSubview:stack];
+
+    NSLayoutConstraint *width = [card.widthAnchor constraintEqualToConstant:440];
+    width.priority = UILayoutPriorityDefaultHigh;
+    [NSLayoutConstraint activateConstraints:@[
+        width,
+        [card.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:24],
+        [card.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-24],
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:24],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-24],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20],
+    ]];
+}
+
+- (void)onToggleSkip {
+    _skipChecked = !_skipChecked;
+    [_skipBox setImage:[UIImage systemImageNamed:_skipChecked ? @"checkmark.square.fill" : @"square"]
+              forState:UIControlStateNormal];
+}
+
+- (void)onUpdate {
+    void (^close)(BOOL, BOOL) = self.onClose;
+    BOOL skip = _skipChecked;
+    [self dismissViewControllerAnimated:YES completion:^{ if (close) close(YES, skip); }];
+}
+
+- (void)onLater {
+    void (^close)(BOOL, BOOL) = self.onClose;
+    BOOL skip = _skipChecked;
+    [self dismissViewControllerAnimated:YES completion:^{ if (close) close(NO, skip); }];
+}
+
+@end
 
 @implementation Sims2LauncherViewController
 
@@ -1574,6 +1726,11 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
                                                  fg:[UIColor whiteColor]
                                              action:@selector(onUiScaleResetTapped)];
 
+    UIButton *checkUpdatesBtn = [self makeActionBtn:L(@"Verificar atualizações", @"Check for updates", @"Buscar actualizaciones")
+                                                 bg:[[UIColor whiteColor] colorWithAlphaComponent:0.12]
+                                                 fg:[UIColor whiteColor]
+                                             action:@selector(onCheckUpdatesTapped)];
+
     unsigned long long cacheBytes = s2_dir_size(s2_shader_cache_dir())
                                   + s2_dir_size([base stringByAppendingPathComponent:@"boot.log"])
                                   + s2_dir_size([base stringByAppendingPathComponent:@"perf.log"]);
@@ -1582,7 +1739,8 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
                                                fg:[UIColor whiteColor]
                                            action:@selector(onClearCacheTapped)];
     [root addArrangedSubview:[self makeCard:L(@"IDIOMA E PREFERÊNCIAS", @"LANGUAGE AND PREFERENCES", @"IDIOMA Y PREFERENCIAS") content:@[self.langControl, perfRow, fpsHudRow, resolutionLabel, self.resolutionControl,
-                                self.uiScaleLabel, self.uiScaleSlider, uiScaleHint, uiScaleResetBtn, clearCacheBtn]]];
+                                self.uiScaleLabel, self.uiScaleSlider, uiScaleHint, uiScaleResetBtn,
+                                checkUpdatesBtn, clearCacheBtn]]];
 
     // Card 2: Expansões com botão de excluir (aba Expansões)
     NSMutableArray<UIView *> *expViews = [NSMutableArray array];
@@ -1986,6 +2144,9 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
                                         size:11 weight:UIFontWeightRegular
                                        color:[[UIColor whiteColor] colorWithAlphaComponent:0.35]
                                  lineSpacing:0 alignment:NSTextAlignmentCenter];
+    versionLine.userInteractionEnabled = YES;
+    [versionLine addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                                  action:@selector(onVersionLongPress:)]];
     [root addArrangedSubview:[self makeCard:@"" content:@[madeBy, versionLine, builtLine]]];
 
     NSMutableArray<UIView *> *cards = [NSMutableArray array];
@@ -2233,6 +2394,95 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     [lines addObject:ready ? L(@"Tudo pronto para jogar.", @"Everything is ready to play.", @"Todo listo para jugar.")
                            : L(@"Faltam arquivos obrigatórios (veja os ✗ acima).", @"Required files are missing (see the ✗ above).", @"Faltan archivos obligatorios (mira las ✗ de arriba).")];
     return [lines componentsJoinedByString:@"\n"];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self checkForUpdatesUserInitiated:NO];
+}
+
+- (void)checkForUpdatesUserInitiated:(BOOL)manual {
+    if (self.updateCheckInFlight) return;
+    if (!manual) {
+        NSDate *last = [[NSUserDefaults standardUserDefaults] objectForKey:@"S2UpdateLastCheck"];
+        if (last && -[last timeIntervalSinceNow] < 900) return;
+    }
+    self.updateCheckInFlight = YES;
+    [[NSUserDefaults standardUserDefaults] setObject:[NSDate date] forKey:@"S2UpdateLastCheck"];
+
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
+        [NSURL URLWithString:@"https://api.github.com/repos/CodeByEl/codebyel/releases/latest"]];
+    request.timeoutInterval = 15;
+    [request setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
+    [request setValue:@"PlumbobRev-iOS" forHTTPHeaderField:@"User-Agent"];
+
+    __weak Sims2LauncherViewController *weakSelf = self;
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        (void)response; (void)error;
+        NSDictionary *release = nil;
+        if (data.length) {
+            id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([parsed isKindOfClass:[NSDictionary class]]) release = parsed;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            Sims2LauncherViewController *self_ = weakSelf;
+            if (!self_) return;
+            self_.updateCheckInFlight = NO;
+            NSString *tag = [release[@"tag_name"] isKindOfClass:[NSString class]] ? release[@"tag_name"] : nil;
+            NSString *page = [release[@"html_url"] isKindOfClass:[NSString class]] ? release[@"html_url"] : nil;
+            NSString *current = S2CurrentVersion();
+            BOOL newer = tag.length > 0 && page.length > 0 && S2VersionIsNewer(tag, current);
+            if (newer) {
+                NSString *skipped = [[NSUserDefaults standardUserDefaults] stringForKey:@"S2SkippedUpdateTag"];
+                if (manual || ![skipped isEqualToString:tag])
+                    [self_ presentUpdateNoticeWithTag:tag page:page current:current];
+                return;
+            }
+            if (!manual) return;
+            if (!release) {
+                [self_ showAlert:L(@"Não foi possível verificar", @"Could not check", @"No se pudo verificar")
+                         message:L(@"Sem conexão com o GitHub. Tente de novo mais tarde.",
+                                   @"No connection to GitHub. Try again later.",
+                                   @"Sin conexión con GitHub. Inténtalo más tarde.")];
+            } else {
+                [self_ showAlert:L(@"Você está atualizado", @"You are up to date", @"Estás actualizado")
+                         message:[NSString stringWithFormat:
+                                  L(@"A versão mais recente publicada é %@ e você já está nela.",
+                                    @"The latest published version is %@ and you are already on it.",
+                                    @"La versión más reciente publicada es %@ y ya la tienes."), tag ?: @"-"]];
+            }
+        });
+    }];
+    [task resume];
+}
+
+- (void)presentUpdateNoticeWithTag:(NSString *)tag page:(NSString *)page current:(NSString *)current {
+    if (self.presentedViewController) return;
+    S2UpdateNoticeController *notice = [[S2UpdateNoticeController alloc] init];
+    notice.latestTag = tag;
+    notice.currentVersion = current;
+    notice.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    notice.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    notice.onClose = ^(BOOL openPage, BOOL skip) {
+        if (skip && tag.length)
+            [[NSUserDefaults standardUserDefaults] setObject:tag forKey:@"S2SkippedUpdateTag"];
+        if (openPage && page.length)
+            [[UIApplication sharedApplication] openURL:[NSURL URLWithString:page] options:@{} completionHandler:nil];
+    };
+    [self presentViewController:notice animated:YES completion:nil];
+}
+
+- (void)onCheckUpdatesTapped {
+    [self checkForUpdatesUserInitiated:YES];
+}
+
+- (void)onVersionLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    NSString *current = S2CurrentVersion();
+    [self presentUpdateNoticeWithTag:S2PreviewVersion(current)
+                                page:@"https://github.com/CodeByEl/codebyel/releases"
+                             current:current];
 }
 
 - (void)updateUiScaleLabel {

@@ -14,6 +14,9 @@ static void pulse_key(uint32_t vk) {
 @property (nonatomic, assign) BOOL orbit3Locked;
 @property (nonatomic, assign) BOOL draggingLeft;
 @property (nonatomic, assign) BOOL cameraOrbitMode;
+@property (nonatomic, assign) BOOL scrollPitchMode;
+@property (nonatomic, assign) CGFloat scrollAccumX;
+@property (nonatomic, assign) CGFloat scrollAccumPitch;
 @property (nonatomic, assign) BOOL previewActive;
 @property (nonatomic, assign) BOOL previewTouchOnWorld;
 @property (nonatomic, assign) BOOL hasPreviewPt;
@@ -72,6 +75,7 @@ static void pulse_key(uint32_t vk) {
         self.touchPrevPts = [NSMutableDictionary dictionary];
         self.pointerButton = -1;
         self.pendingReleaseBtn = -1;
+        self.scrollPitchMode = [[NSUserDefaults standardUserDefaults] boolForKey:@"S2TrackpadPitchMode"];
 
         // Cursor livre (mover o dedo no trackpad sem clicar)
         UIHoverGestureRecognizer *hover = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(onHover:)];
@@ -263,29 +267,64 @@ static void pulse_key(uint32_t vk) {
     [self releaseButtonWithMinHold:1];
 }
 
-// Trackpad / mouse: scroll com 2 dedos (ou rodinha) -> zoom
+/* Trackpad / mouse: dois dedos (ou rodinha).
+ * Horizontal gira a camera, vertical da zoom. Com Alt/Shift, ou com o modo
+ * "Angulo" ligado no painel, o vertical inclina a camera em vez de dar zoom. */
 - (void)onScrollPan:(UIPanGestureRecognizer *)rec {
     // Se o zoom ficar ao contrário, troque 1.0 por -1.0
-    const CGFloat SCROLL_SIGN = 1.0;
+    const CGFloat ZOOM_SIGN = 1.0;
     // Aumente para zoom mais rápido, diminua para mais suave
-    const CGFloat SCROLL_SENS = 3.0;
+    const CGFloat ZOOM_SENS = 3.0;
+    // Horizontal: gira. Se girar ao contrário, troque por -1.0
+    const CGFloat YAW_SIGN = 1.0;
+    const CGFloat YAW_SCALE = 4.5;    // mesma escala do arrasto com botao do meio
+    // Angulo: se inclinar ao contrário, troque por -1.0
+    const CGFloat PITCH_SIGN = 1.0;
+    const CGFloat PITCH_SCALE = 2.2;
+
+    CGSize size = self.bounds.size;
+    BOOL pitchAxis = self.scrollPitchMode || s2p_camera_modifier_held();
+
+    if (rec.state == UIGestureRecognizerStateBegan) {
+        self.scrollAccumY = 0.0;
+        self.scrollAccumX = 0.0;
+        self.scrollAccumPitch = 0.0;
+        s2_touch_camera_contact(1);
+    }
     if (rec.state == UIGestureRecognizerStateBegan || rec.state == UIGestureRecognizerStateChanged) {
         CGPoint delta = [rec translationInView:self];
         [rec setTranslation:CGPointZero inView:self];
+
+        if (fabs(delta.x) > 0.01 && size.width > 0) {
+            self.scrollAccumX += YAW_SIGN * delta.x;
+            float radians = (float)(self.scrollAccumX / size.width) * YAW_SCALE;
+            if (fabsf(radians) >= 0.0012f && s2_touch_camera(0.0f, 0.0f, radians, 0.0f, 0.0f))
+                self.scrollAccumX = 0.0;
+        }
         if (fabs(delta.y) > 0.01) {
-            self.scrollAccumY += delta.y * SCROLL_SIGN;
-            int wheel = (int)(self.scrollAccumY * SCROLL_SENS);
-            if (wheel != 0) {
-                self.scrollAccumY -= (CGFloat)wheel / SCROLL_SENS;
-                if (wheel > 360) wheel = 360;
-                else if (wheel < -360) wheel = -360;
-                void_input_mouse_wheel(wheel);
+            if (pitchAxis && size.height > 0) {
+                self.scrollAccumPitch += PITCH_SIGN * delta.y;
+                float pitch = (float)(-self.scrollAccumPitch / size.height) * PITCH_SCALE;
+                if (fabsf(pitch) >= 0.0012f && s2_touch_camera(0.0f, 0.0f, 0.0f, 0.0f, pitch))
+                    self.scrollAccumPitch = 0.0;
+            } else {
+                self.scrollAccumY += delta.y * ZOOM_SIGN;
+                int wheel = (int)(self.scrollAccumY * ZOOM_SENS);
+                if (wheel != 0) {
+                    self.scrollAccumY -= (CGFloat)wheel / ZOOM_SENS;
+                    if (wheel > 360) wheel = 360;
+                    else if (wheel < -360) wheel = -360;
+                    void_input_mouse_wheel(wheel);
+                }
             }
         }
     } else if (rec.state == UIGestureRecognizerStateEnded ||
                rec.state == UIGestureRecognizerStateCancelled ||
                rec.state == UIGestureRecognizerStateFailed) {
         self.scrollAccumY = 0.0;
+        self.scrollAccumX = 0.0;
+        self.scrollAccumPitch = 0.0;
+        s2_touch_camera_contact(0);
     }
 }
 

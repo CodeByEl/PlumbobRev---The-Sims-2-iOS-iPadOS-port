@@ -65,6 +65,12 @@ void void_android_window_ack(uint32_t serial) { pthread_mutex_lock(&g_win_lock);
 void void_android_screen_size(int *w, int *h) { if (w) *w = g_win_w; if (h) *h = g_win_h; }
 int void_android_display_size(int *w, int *h) { if (w) *w = g_win_w; if (h) *h = g_win_h; return 1; }
 static _Atomic int g_ui_scale_pending = -1;   /* valor pedido no launcher, -1 = nada */
+static _Atomic int g_camera_modifier = 0;     /* Alt ou Shift pressionado: vertical vira angulo */
+
+static int s2p_camera_modifier_held(void) { return atomic_load(&g_camera_modifier) != 0; }
+static void s2p_camera_modifier_set(UIKeyModifierFlags flags) {
+    atomic_store(&g_camera_modifier, (flags & (UIKeyModifierAlternate | UIKeyModifierShift)) != 0);
+}
 static _Atomic uint64_t g_perf_frames = 0;
 static _Atomic uint64_t g_fps_hud_frames = 0;
 static _Atomic int g_fps_hud_enabled = 0;
@@ -498,6 +504,7 @@ static NSString *s2p_keys_text(void) {
 @property (nonatomic, strong) UIButton *hudToggle;
 @property (nonatomic, strong) NSMutableArray<NSLayoutConstraint *> *hudWidthConstraints;
 @property (nonatomic, strong) UIButton *uiScaleRow;
+@property (nonatomic, strong) UIButton *pitchRow;
 @property (nonatomic, strong) UILabel *uiScaleValueLabel;
 @property (nonatomic) int uiScaleValue;
 @property (nonatomic) BOOL hudLayoutApplied;
@@ -657,6 +664,17 @@ static NSString *s2p_keys_text(void) {
 
     self.orbitBtn = [self makeHudRow:@"🎥" title:s2p_text(@"Órbita", @"Orbit", @"Órbita") tag:9];
     self.uiScaleValue = s2_ui_scale();
+    self.pitchRow = [self makeHudRow:@"↕"
+                                title:s2p_text(@"Ângulo (2 dedos)", @"Pitch (2 fingers)", @"Ángulo (2 dedos)")
+                                  tag:14];
+    if (((Sims2MetalView *)self.view).scrollPitchMode) {
+        [self styleHudButton:self.pitchRow
+                       title:[NSString stringWithFormat:@"↕   %@", s2p_text(@"Ângulo (2 dedos)", @"Pitch (2 fingers)", @"Ángulo (2 dedos)")]
+                       color:[[UIColor systemBlueColor] colorWithAlphaComponent:0.85]];
+        UIButtonConfiguration *configuration = self.pitchRow.configuration;
+        configuration.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
+        self.pitchRow.configuration = configuration;
+    }
     self.uiScaleRow = [self makeHudRow:@"📐"
                                  title:[NSString stringWithFormat:@"%@ %d%%", s2p_text(@"Interface", @"Interface", @"Interfaz"), self.uiScaleValue]
                                    tag:13];
@@ -671,6 +689,7 @@ static NSString *s2p_keys_text(void) {
         [self makeHudRow:@"💾" title:s2p_text(@"Salvar", @"Save", @"Guardar") tag:10],
         [self makeHudRow:@"📖" title:s2p_text(@"Teclas", @"Keys", @"Teclas") tag:11],
         self.uiScaleRow,
+        self.pitchRow,
     ];
     self.hudRows = [[UIStackView alloc] initWithArrangedSubviews:rows];
     self.hudRows.axis = UILayoutConstraintAxisVertical;
@@ -830,16 +849,19 @@ static NSString *s2p_keys_text(void) {
 }
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    s2p_camera_modifier_set(event.modifierFlags);
     NSSet<UIPress *> *unhandled = [self handlePhysicalPresses:presses isDown:YES];
     if (unhandled.count > 0) [super pressesBegan:unhandled withEvent:event];
 }
 
 - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    s2p_camera_modifier_set(event.modifierFlags);
     NSSet<UIPress *> *unhandled = [self handlePhysicalPresses:presses isDown:NO];
     if (unhandled.count > 0) [super pressesEnded:unhandled withEvent:event];
 }
 
 - (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    s2p_camera_modifier_set(event.modifierFlags);
     NSSet<UIPress *> *unhandled = [self handlePhysicalPresses:presses isDown:NO];
     if (unhandled.count > 0) [super pressesCancelled:unhandled withEvent:event];
 }
@@ -1075,6 +1097,20 @@ static NSString *s2p_keys_text(void) {
         case 10: [self onSaveSnapshot]; break;
         case 11: [self onShowKeyReference]; break;
         case 13: [self onShowUiScale]; break;
+        case 14: {
+            v.scrollPitchMode = !v.scrollPitchMode;
+            [[NSUserDefaults standardUserDefaults] setBool:v.scrollPitchMode forKey:@"S2TrackpadPitchMode"];
+            [self styleHudButton:sender
+                           title:[NSString stringWithFormat:@"↕   %@", s2p_text(@"Ângulo (2 dedos)", @"Pitch (2 fingers)", @"Ángulo (2 dedos)")]
+                           color:v.scrollPitchMode
+                                 ? [[UIColor systemBlueColor] colorWithAlphaComponent:0.85]
+                                 : [[UIColor blackColor] colorWithAlphaComponent:0.55]];
+            UIButtonConfiguration *configuration = sender.configuration;
+            configuration.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
+            sender.configuration = configuration;
+            ilog("[hud] scrollPitchMode=%d", v.scrollPitchMode);
+            break;
+        }
         case 9:
             v.cameraOrbitMode = !v.cameraOrbitMode;
             [self styleHudButton:sender

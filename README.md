@@ -67,6 +67,8 @@ The port supports touch controls for gameplay and camera navigation. The camera 
 | **Placement HUD** | Adjust height, rotate, confirm, or cancel object placement |
 | **Keyboard button** | Open the iPad keyboard for text entry |
 | **Trackpad or mouse** | Move the pointer and interact using pointer input |
+| **Trackpad, two-finger swipe sideways** | Rotate the camera |
+| **Trackpad, two-finger swipe up or down** | Zoom in and out; hold `Option` or `Shift`, or turn on the ↕ row in the panel, to tilt instead |
 
 The in-game HUD also provides controls for wall visibility, object rotation, pause, and game speed. Exact gestures and available controls may vary with device and game context.
 
@@ -77,6 +79,7 @@ A physical keyboard is forwarded to the game unchanged, so the game's own shortc
 | `,` and `.` | Rotate the camera |
 | `+` and `-` | Zoom in and out (the mouse wheel and trackpad scroll do the same) |
 | `Ctrl` + right click, or the middle mouse button | Rotate and tilt the camera |
+| `Option` or `Shift` + two-finger trackpad swipe | Tilt the camera instead of zooming |
 | `Enter` | Focus the selected Sim |
 | `Tab` | Cameraman mode: `WASD` moves, `Q`/`E` lower and raise, `Tab` or `Esc` leaves |
 | `Space` | Switch to the next Sim in live mode |

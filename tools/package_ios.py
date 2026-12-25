@@ -25,7 +25,7 @@ def main():
     shutil.copytree(ANGLE_DIR / "libEGL.xcframework/ios-arm64/libEGL.framework", app_dir / "Frameworks/libEGL.framework")
     shutil.copytree(ANGLE_DIR / "libGLESv2.xcframework/ios-arm64/libGLESv2.framework", app_dir / "Frameworks/libGLESv2.framework")
 
-    # Música do launcher e arquivos de licença dentro do bundle .app
+    # MÃºsica do launcher e arquivos de licenÃ§a dentro do bundle .app
     for rel_src, dst_name in [
         ("ios/launcher_bgm.mp3", "launcher_bgm.mp3"),
         ("LICENSE", "LICENSE"),

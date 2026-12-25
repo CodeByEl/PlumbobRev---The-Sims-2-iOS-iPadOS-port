@@ -1,0 +1,28 @@
+name: Testar importador de ZIP
+on:
+  push:
+    paths:
+      - 'ios/ios_game_import.c'
+      - 'ios/ios_game_import.h'
+      - 'ios/ios_launcher.m'
+      - 'android/launcher/native/zipmount.c'
+      - 'tools/test_game_import.c'
+      - 'tools/test_game_import.py'
+      - '.github/workflows/test-game-import.yml'
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  importador:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Dependencias
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+      - name: Testar
+        run: python3 tools/test_game_import.py

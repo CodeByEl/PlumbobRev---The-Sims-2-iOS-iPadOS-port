@@ -1,10 +1,10 @@
-# PlumbobRev — The Sims 2: Legacy Collection for iOS / iPadOS
+# PlumbobRev - The Sims 2: Legacy Collection for iOS / iPadOS
 
 **PlumbobRev** is an independently maintained, enhanced iOS/iPadOS port of **The Sims 2: Legacy Collection**. It builds on the iOS port by [Wahadinho](https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS), which in turn builds on the static recompilation work in [phys-winner/pc_decomp_ts2](https://github.com/phys-winner/pc_decomp_ts2).
 
 PlumbobRev adds a native game launcher, on-device file and save management, named save profiles, refined iPad controls, and performance diagnostics. See [CHANGELOG.md](CHANGELOG.md) for the enhancements made in this project compared with its shared starting point.
 
-[**View the PlumbobRev repository**](https://github.com/CodeByEl/codebyel) · [**Support development on Ko-fi**](https://ko-fi.com/codebyel)
+[**View the PlumbobRev repository**](https://github.com/CodeByEl/codebyel) Â· [**Support development on Ko-fi**](https://ko-fi.com/codebyel)
 
 > **Legal notice:** This repository does not include copyrighted game assets, textures, executables, or EA binaries. You must supply files from your own legal copy of **The Sims 2: Legacy Collection**, Steam build `18015495` (April 10, 2025).
 
@@ -132,11 +132,27 @@ The pack is installed into `Sims2/game/EPx`. Every `.package` file with a `DBPF`
 
 In **Saves**, create an empty profile or copy the active profile, then select the profile to use on the next game launch. Existing saves are kept in the default profile. Backups and restores apply to the selected profile. The launcher also provides language preferences and an optional performance-log switch.
 
-To access app documents through Files, launch the app once and open **Files → On My iPad → The Sims 2**. Startup and runtime diagnostics are written to `Sims2/boot.log`; performance data is written to `Sims2/perf.log` when logging is enabled.
+### Importing expansions
+
+Use the **Expansions** section to import a supported `EPx`/`SPx` folder packed as a `.zip`. Three layouts are accepted:
+
+| Archive | Contents |
+| :--- | :--- |
+| `EP7.zip` | `EP7/TSData/...` (the recommended one) |
+| `EP7.zip` | `EP7/EP7/TSData/...` â€” a duplicated wrapper folder is flattened |
+| `EP7.zip` | `TSData/...` at the root â€” the archive name supplies the pack code |
+
+The pack is installed into `Sims2/game/EPx`. Every `.package` file with a `DBPF` signature under `TSData` confirms the content; when none is found the archive is still installed and the alert warns about what it contained, instead of rejecting the import. Import one archive per pack: the same pack appearing in two selected archives is refused, and a failed copy restores the previous installation.
+
+### Saves
+
+In **Saves**, create an empty profile or copy the active profile, then select the profile to use on the next game launch. Existing saves are kept in the default profile. Backups and restores apply to the selected profile. The launcher also provides language preferences and an optional performance-log switch.
+
+To access app documents through Files, launch the app once and open **Files â†’ On My iPad â†’ The Sims 2**. Startup and runtime diagnostics are written to `Sims2/boot.log`; performance data is written to `Sims2/perf.log` when logging is enabled.
 
 ## Performance
 
-Reported testing on an iPad with an A16 chip observed 57–60 FPS during Live, Buy, and Build gameplay at native Retina resolution (`2360 × 1640`), with peak memory use between 1.1 and 1.48 GB across the tested neighborhoods and lots. Results depend on the device, iPadOS version, game content, and scene; these figures are not a performance guarantee.
+Reported testing on an iPad with an A16 chip observed 57â€“60 FPS during Live, Buy, and Build gameplay at native Retina resolution (`2360 Ã— 1640`), with peak memory use between 1.1 and 1.48 GB across the tested neighborhoods and lots. Results depend on the device, iPadOS version, game content, and scene; these figures are not a performance guarantee.
 
 ## Build from source
 

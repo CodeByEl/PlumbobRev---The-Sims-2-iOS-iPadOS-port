@@ -690,6 +690,7 @@ static NSString *s2p_keys_text(void) {
         [self makeHudRow:@"📖" title:s2p_text(@"Teclas", @"Keys", @"Teclas") tag:11],
         self.uiScaleRow,
         self.pitchRow,
+        [self makeHudRow:@"🏠" title:s2p_text(@"Sair do jogo", @"Leave game", @"Salir del juego") tag:12],
     ];
     self.hudRows = [[UIStackView alloc] initWithArrangedSubviews:rows];
     self.hudRows.axis = UILayoutConstraintAxisVertical;
@@ -1077,6 +1078,74 @@ static NSString *s2p_keys_text(void) {
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
+- (void)onQuitToLauncher {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:s2p_text(@"Sair do jogo", @"Leave the game", @"Salir del juego")
+                                                                  message:s2p_text(@"Você quer sair agora e voltar para o launcher?", @"Do you want to leave now and go back to the launcher?", @"¿Quieres salir ahora y volver al launcher?")
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Cancelar", @"Cancel", @"Cancelar")
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    __weak Sims2ViewController *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Sair", @"Leave", @"Salir")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        [weakSelf askAboutUnsavedProgress];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)askAboutUnsavedProgress {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:s2p_text(@"O jogo não foi salvo", @"The game was not saved", @"El juego no se guardó")
+                                                                  message:s2p_text(@"O que você fez desde o último salvamento em jogo será perdido. Quer atualizar o save antes de sair?",
+                                                                                   @"Whatever you did since the last in-game save will be lost. Do you want to update the save before leaving?",
+                                                                                   @"Lo que hiciste desde el último guardado en el juego se perderá. ¿Quieres actualizar la partida antes de salir?")
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Cancelar", @"Cancel", @"Cancelar")
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    __weak Sims2ViewController *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Sair sem salvar", @"Leave without saving", @"Salir sin guardar")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        [weakSelf finishQuitWithSnapshot:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Salvar e sair", @"Save and leave", @"Guardar y salir")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSError *error = nil;
+            NSString *path = s2p_snapshot_save(@"Exit", &error);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf finishQuitWithSnapshot:path ?: @""];
+            });
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)finishQuitWithSnapshot:(NSString *)snapshotPath {
+    NSString *message = snapshotPath.length > 0
+        ? [NSString stringWithFormat:
+            s2p_text(@"Save atualizado: %@.\n\nO app vai fechar agora. Abra ele de novo para voltar ao launcher.",
+                     @"Save updated: %@.\n\nThe app closes now. Open it again to get back to the launcher.",
+                     @"Partida actualizada: %@.\n\nLa app se cerrará ahora. Ábrela de nuevo para volver al launcher."),
+            snapshotPath.lastPathComponent]
+        : s2p_text(@"Saindo sem salvar.\n\nO app vai fechar agora. Abra ele de novo para voltar ao launcher.",
+                   @"Leaving without saving.\n\nThe app closes now. Open it again to get back to the launcher.",
+                   @"Saliendo sin guardar.\n\nLa app se cerrará ahora. Ábrela de nuevo para volver al launcher.");
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:s2p_text(@"Fechando o jogo", @"Closing the game", @"Cerrando el juego")
+                                                                  message:message
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:s2p_text(@"Fechar", @"Close", @"Cerrar")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        exit(0);
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)onHudBtn:(UIButton *)sender {
     Sims2MetalView *v = (Sims2MetalView *)self.view;
     switch (sender.tag) {
@@ -1111,6 +1180,7 @@ static NSString *s2p_keys_text(void) {
             ilog("[hud] scrollPitchMode=%d", v.scrollPitchMode);
             break;
         }
+        case 12: [self onQuitToLauncher]; break;
         case 9:
             v.cameraOrbitMode = !v.cameraOrbitMode;
             [self styleHudButton:sender
@@ -1166,3 +1236,4 @@ int main(int argc, char *argv[]) {
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass([Sims2AppDelegate class])); }
 }
 // build_stamp 1797734350
+

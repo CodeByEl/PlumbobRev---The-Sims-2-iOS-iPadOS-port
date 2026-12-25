@@ -11,7 +11,8 @@
 
 static NSString *const S2_WAHADINHO_URL    = @"https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS";
 static NSString *const S2_ANDROID_PORT_URL = @"https://github.com/phys-winner/pc_decomp_ts2";
-static NSString *const S2_CODEBYEL_URL     = @"https://github.com/CodeByEl/codebyel";
+static NSString *const S2_CODEBYEL_REPO    = @"CodeByEl/PlumbobRev---The-Sims-2-iOS-iPadOS-port";
+static NSString *const S2_CODEBYEL_URL     = @"https://github.com/CodeByEl/PlumbobRev---The-Sims-2-iOS-iPadOS-port";
 static NSString *const S2_ANGLE_IOS_URL    = @"https://github.com/jm2/angle-ios";
 static NSString *const S2_WAHADINHO_KOFI_URL = @"https://ko-fi.com/wahadinho";
 static NSString *const S2_CODEBYEL_KOFI_URL = @"https://ko-fi.com/codebyel";
@@ -2413,7 +2414,8 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     [[NSUserDefaults standardUserDefaults] setObject:[NSDate date] forKey:@"S2UpdateLastCheck"];
 
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
-        [NSURL URLWithString:@"https://api.github.com/repos/CodeByEl/codebyel/releases/latest"]];
+        [NSURL URLWithString:[NSString stringWithFormat:
+            @"https://api.github.com/repos/%@/releases/latest", S2_CODEBYEL_REPO]]];
     request.timeoutInterval = 15;
     [request setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
     [request setValue:@"PlumbobRev-iOS" forHTTPHeaderField:@"User-Agent"];
@@ -2495,7 +2497,7 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     if (gesture.state != UIGestureRecognizerStateBegan) return;
     NSString *current = S2CurrentVersion();
     [self presentUpdateNoticeWithTag:S2PreviewVersion(current)
-                                page:@"https://github.com/CodeByEl/codebyel/releases"
+                                page:[NSString stringWithFormat:@"https://github.com/%@/releases", S2_CODEBYEL_REPO]
                              current:current
                              preview:YES];
 }

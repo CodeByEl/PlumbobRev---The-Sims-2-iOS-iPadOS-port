@@ -65,6 +65,7 @@ void void_android_window_ack(uint32_t serial) { pthread_mutex_lock(&g_win_lock);
 void void_android_screen_size(int *w, int *h) { if (w) *w = g_win_w; if (h) *h = g_win_h; }
 int void_android_display_size(int *w, int *h) { if (w) *w = g_win_w; if (h) *h = g_win_h; return 1; }
 static _Atomic int g_ui_scale_pending = -1;   /* valor pedido no launcher, -1 = nada */
+static _Atomic int g_ui_scale_tries = 0;      /* tentativas ja feitas para o pedido atual */
 static _Atomic int g_camera_modifier = 0;     /* Alt ou Shift pressionado: vertical vira angulo */
 
 static int s2p_camera_modifier_held(void) { return atomic_load(&g_camera_modifier) != 0; }
@@ -82,8 +83,11 @@ void void_android_frame_presented(void) {
 
     int pending = atomic_load_explicit(&g_ui_scale_pending, memory_order_relaxed);
     if (pending < 100) return;
-    if (frame != 120 && frame != 600 && frame != 1800 && frame != 3600) return;
-    /* a UI do jogo ja existe nestes frames; o comando vai para a thread do jogo */
+    /* a UI do jogo pode nao existir nos primeiros frames: tenta a cada 45 frames,
+     * ate 120 vezes (~90 s), e desiste em vez de insistir para sempre */
+    if (frame < 60 || (frame % 45) != 0) return;
+    if (atomic_load_explicit(&g_ui_scale_tries, memory_order_relaxed) >= 120) return;
+    atomic_fetch_add_explicit(&g_ui_scale_tries, 1, memory_order_relaxed);
     dispatch_async(dispatch_get_main_queue(), ^{
         int value = atomic_load(&g_ui_scale_pending);
         if (value < 100) return;
@@ -93,8 +97,9 @@ void void_android_frame_presented(void) {
             return;
         }
         int accepted = s2_touch_ui_command(S2_UI_SCALE, (uint32_t)value);
-        fprintf(stderr, "[ui-scale] frame=%llu value=%d accepted=%d current=%d\n",
-                (unsigned long long)frame, value, accepted, s2_ui_scale());
+        fprintf(stderr, "[ui-scale] frame=%llu value=%d accepted=%d current=%d try=%d\n",
+                (unsigned long long)frame, value, accepted, s2_ui_scale(),
+                atomic_load_explicit(&g_ui_scale_tries, memory_order_relaxed));
     });
 }
 
@@ -225,6 +230,7 @@ static void s2p_apply_startup_ui_scale(void) {
     NSInteger stored = [[NSUserDefaults standardUserDefaults] integerForKey:@"S2UIScalePercent"];
     if (stored < 100 || stored > 300) return;
     if (s2_ui_scale() == (int)stored) return;
+    atomic_store(&g_ui_scale_tries, 0);
     atomic_store(&g_ui_scale_pending, (int)stored);
     fprintf(stderr, "[ui-scale] pending=%ld current=%d\n", (long)stored, s2_ui_scale());
 }
@@ -1026,9 +1032,9 @@ static NSString *s2p_keys_text(void) {
     [slider addTarget:self action:@selector(onUiScaleSlider:) forControlEvents:UIControlEventValueChanged];
 
     UILabel *hint = [[UILabel alloc] init];
-    hint.text = s2p_text(@"Vale na hora, sem reiniciar. O jogo guarda a escolha para a próxima vez.",
-                         @"Applies right away, no restart. The game keeps the choice for next time.",
-                         @"Se aplica al instante, sin reiniciar. El juego guarda la elección para la próxima vez.");
+    hint.text = s2p_text(@"Vale assim que o jogo redesenha a interface. Se nada mudar, saia para o launcher e entre de novo: o jogo guarda a escolha.",
+                         @"Takes effect once the game redraws its interface. If nothing changes, leave to the launcher and open the game again: the choice is kept.",
+                         @"Se aplica cuando el juego redibuja la interfaz. Si nada cambia, sal al launcher y entra otra vez: el juego guarda la elección.");
     hint.font = [UIFont systemFontOfSize:12];
     hint.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.60];
     hint.numberOfLines = 0;

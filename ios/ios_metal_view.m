@@ -21,6 +21,7 @@ static void pulse_key(uint32_t vk) {
 @property (nonatomic, assign) CGFloat scrollTotalY;
 @property (nonatomic, assign) BOOL scrollAxisLocked;
 @property (nonatomic, assign) BOOL scrollAxisYaw;
+@property (nonatomic, assign) BOOL hoverPeek;      /* dedo parado: cursor sem clique */
 @property (nonatomic, assign) BOOL previewActive;
 @property (nonatomic, assign) BOOL previewTouchOnWorld;
 @property (nonatomic, assign) BOOL hasPreviewPt;
@@ -85,6 +86,15 @@ static void pulse_key(uint32_t vk) {
         UIHoverGestureRecognizer *hover = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(onHover:)];
         hover.delegate = self;
         [self addGestureRecognizer:hover];
+
+        // Segurar o dedo parado: poe o cursor no ponto sem clicar, revelando o tooltip
+        UILongPressGestureRecognizer *peek = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onHoverPeek:)];
+        peek.minimumPressDuration = 0.32;
+        peek.allowableMovement = 8.0;
+        peek.cancelsTouchesInView = NO;
+        peek.allowedTouchTypes = @[@(UITouchTypeDirect)];
+        peek.delegate = self;
+        [self addGestureRecognizer:peek];
 
         // Scroll com 2 dedos no trackpad ou rodinha do mouse -> zoom
         UIPanGestureRecognizer *scrollPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onScrollPan:)];
@@ -274,9 +284,33 @@ static void pulse_key(uint32_t vk) {
 /* Trackpad / mouse: dois dedos (ou rodinha).
  * Horizontal gira a camera, vertical da zoom. Com Alt/Shift, ou com o modo
  * "Angulo" ligado no painel, o vertical inclina a camera em vez de dar zoom. */
+- (void)onHoverPeek:(UILongPressGestureRecognizer *)rec {
+    CGPoint pt = [rec locationInView:self];
+    switch (rec.state) {
+        case UIGestureRecognizerStateBegan: {
+            self.hoverPeek = YES;
+            self.touchSeq++;                 /* cancela o clique programado deste toque */
+            self.previewTouchOnWorld = NO;
+            if (self.previewActive) { self.lastPreviewPt = pt; self.hasPreviewPt = YES; }
+            [self moveCursorTo:pt];
+            UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+            [haptic impactOccurred];
+            ilog("[peek] cursor em %.0f,%.0f (sem clique)", (double)pt.x, (double)pt.y);
+            break;
+        }
+        case UIGestureRecognizerStateChanged:
+            if (self.previewActive) { self.lastPreviewPt = pt; self.hasPreviewPt = YES; }
+            [self moveCursorTo:pt];
+            break;
+        default:
+            self.hoverPeek = NO;
+            break;
+    }
+}
+
 - (void)onScrollPan:(UIPanGestureRecognizer *)rec {
-    // Se o zoom ficar ao contrário, troque 1.0 por -1.0
-    const CGFloat ZOOM_SIGN = 1.0;
+    // Scroll vertical: -1.0 = empurrar os dedos para cima aproxima (padrao do iPad)
+    const CGFloat ZOOM_SIGN = -1.0;
     // Aumente para zoom mais rápido, diminua para mais suave
     const CGFloat ZOOM_SENS = 3.0;
     // Horizontal: gira. Se girar ao contrário, troque por -1.0
@@ -602,6 +636,11 @@ static void pulse_key(uint32_t vk) {
     }
     UITouch *t = [ts anyObject]; if (!t) return;
     CGPoint pt = [t locationInView:self];
+    if (self.hoverPeek) {
+        if (self.previewActive) { self.lastPreviewPt = pt; self.hasPreviewPt = YES; }
+        [self moveCursorTo:pt];
+        return;
+    }
     if (self.previewTouchOnWorld) {
         self.lastPreviewPt = pt;
         self.hasPreviewPt = YES;
@@ -671,6 +710,13 @@ static void pulse_key(uint32_t vk) {
     }
     UITouch *t = [ts anyObject];
     CGPoint pt = t ? [t locationInView:self] : self.startPt;
+    if (self.hoverPeek) {
+        self.hoverPeek = NO;
+        self.previewTouchOnWorld = NO;
+        if (self.previewActive) { self.lastPreviewPt = pt; self.hasPreviewPt = YES; }
+        [self moveCursorTo:pt];
+        return;
+    }
     if (self.previewTouchOnWorld) {
         self.lastPreviewPt = pt;
         self.hasPreviewPt = YES;

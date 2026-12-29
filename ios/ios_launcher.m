@@ -2323,12 +2323,58 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     }
 }
 
+/* Uma frase por codigo de erro: o relatorio mostra o motivo, nao o texto cru do host. */
+static NSString *s2_import_short_error(int rc) {
+    switch (rc) {
+        case S2_IMPORT_ERR_NO_BASE:
+            return L(@"o índice não tem a pasta Base. Se o jogo abre, siga; se faltar conteúdo, reimporte o ZIP.",
+                     @"the index has no Base folder. If the game opens, go ahead; if content is missing, import the ZIP again.",
+                     @"el índice no tiene la carpeta Base. Si el juego abre, sigue; si falta contenido, importa el ZIP otra vez.");
+        case S2_IMPORT_ERR_NO_EP9:
+            return L(@"falta EP9/TSBin — a pasta do executável não entrou no ZIP.",
+                     @"EP9/TSBin is missing — the executable folder was not in the ZIP.",
+                     @"falta EP9/TSBin — la carpeta del ejecutable no estaba en el ZIP.");
+        case S2_IMPORT_ERR_NOT_ZIP:
+            return L(@"o arquivo não é um ZIP válido.",
+                     @"the file is not a valid ZIP.",
+                     @"el archivo no es un ZIP válido.");
+        case S2_IMPORT_ERR_EMPTY:
+            return L(@"o ZIP está vazio.",
+                     @"the ZIP is empty.",
+                     @"el ZIP está vacío.");
+        case S2_IMPORT_ERR_CRC:
+            return L(@"o ZIP está corrompido (CRC). Baixe de novo.",
+                     @"the ZIP is damaged (CRC). Download it again.",
+                     @"el ZIP está dañado (CRC). Descárgalo otra vez.");
+        case S2_IMPORT_ERR_NO_SPACE:
+            return L(@"não há espaço livre para descompactar.",
+                     @"not enough free space to unpack.",
+                     @"no hay espacio libre para descomprimir.");
+        case S2_IMPORT_ERR_ENCRYPTED:
+        case S2_IMPORT_ERR_METHOD:
+            return L(@"o ZIP usa uma compressão não suportada.",
+                     @"the ZIP uses an unsupported compression.",
+                     @"el ZIP usa una compresión no soportada.");
+        case S2_IMPORT_ERR_ZIP64:
+        case S2_IMPORT_ERR_MULTIDISK:
+            return L(@"o ZIP é ZIP64 ou está dividido em partes — refaça em um arquivo só.",
+                     @"the ZIP is ZIP64 or split — rebuild it as a single file.",
+                     @"el ZIP es ZIP64 o está dividido — rehazlo en un solo archivo.");
+        default:
+            return L(@"não consegui ler o game.zip.",
+                     @"could not read game.zip.",
+                     @"no pude leer game.zip.");
+    }
+}
+
 - (NSString *)filesReportText {
     NSDictionary<NSString *, NSNumber *> *st = nil;
     BOOL ready = s2_required_files_ready(&st);
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *baseDir = s2_sims_base_dir();
-    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+
+    NSMutableArray<NSString *> *present = [NSMutableArray array];
+    NSMutableArray<NSString *> *missing = [NSMutableArray array];
     for (NSString *name in @[@"game.zip", @"game.zmi", @"Sims2EP9.exe", @"ijl15.dll"]) {
         BOOL ok = st[name].boolValue;
         NSString *path = nil;
@@ -2339,61 +2385,52 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
         } else {
             path = [[baseDir stringByAppendingPathComponent:@"runtime"] stringByAppendingPathComponent:name];
         }
-        NSString *size = [fm fileExistsAtPath:path]
-            ? [NSString stringWithFormat:@" — %@", s2_fmt_bytes(s2_dir_size(path))] : @"";
-        [lines addObject:[NSString stringWithFormat:@"%@ %@%@", ok ? @"✓" : @"✗", name, size]];
+        if (ok && [fm fileExistsAtPath:path])
+            [present addObject:[NSString stringWithFormat:@"%@ %@", name, s2_fmt_bytes(s2_dir_size(path))]];
+        else
+            [missing addObject:name];
     }
+
+    NSString *zipPath = [baseDir stringByAppendingPathComponent:@"game.zip"];
     NSString *zmiPath = [baseDir stringByAppendingPathComponent:@"game.zmi"];
-    if (![fm fileExistsAtPath:zmiPath])
+    if (![fm fileExistsAtPath:zipPath] || ![fm fileExistsAtPath:zmiPath]) {
+        zipPath = [[baseDir stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zip"];
         zmiPath = [[baseDir stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zmi"];
+    }
     NSArray<NSString *> *indexPacks = [fm fileExistsAtPath:zmiPath] ? s2_zmi_pack_codes(zmiPath) : @[];
     NSMutableArray<NSString *> *loose = [NSMutableArray array];
     for (NSString *code in @[@"EP1",@"EP2",@"EP3",@"EP4",@"EP5",@"EP6",@"EP7",@"EP8",@"SP1",@"SP2",@"SP4",@"SP5",@"SP6",@"SP7",@"SP8"])
         if (s2_pack_loose_dir(code)) [loose addObject:code];
-    [lines addObject:@""];
-    [lines addObject:[NSString stringWithFormat:L(@"Packs no índice: %@", @"Packs in the index: %@", @"Packs en el índice: %@"),
-                      indexPacks.count ? [indexPacks componentsJoinedByString:@", "] : L(@"nenhum", @"none", @"ninguno")]];
-    [lines addObject:[NSString stringWithFormat:L(@"Packs em pasta solta: %@", @"Packs as loose folders: %@", @"Packs en carpeta suelta: %@"),
-                      loose.count ? [loose componentsJoinedByString:@", "] : L(@"nenhum", @"none", @"ninguno")]];
-    [lines addObject:[NSString stringWithFormat:L(@"Espaço livre: %@", @"Free space: %@", @"Espacio libre: %@"), s2_fmt_bytes(s2_free_disk_bytes())]];
 
-    NSString *zipPath = [baseDir stringByAppendingPathComponent:@"game.zip"];
-    NSString *indexPath = [baseDir stringByAppendingPathComponent:@"game.zmi"];
-    if (![fm fileExistsAtPath:zipPath] || ![fm fileExistsAtPath:indexPath]) {
-        zipPath = [[baseDir stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zip"];
-        indexPath = [[baseDir stringByAppendingPathComponent:@"game"] stringByAppendingPathComponent:@"game.zmi"];
-    }
-    [lines addObject:@""];
-    if ([fm fileExistsAtPath:zipPath] && [fm fileExistsAtPath:indexPath]) {
+    int rc = S2_IMPORT_OK;
+    BOOL verified = NO;
+    if ([fm fileExistsAtPath:zipPath] && [fm fileExistsAtPath:zmiPath]) {
         char err[512] = {0};
         s2_import_plan plan;
-        int rc = s2_import_verify(zipPath.fileSystemRepresentation, indexPath.fileSystemRepresentation,
-                                  &plan, err, sizeof err);
-        if (rc == S2_IMPORT_OK) {
-            [lines addObject:L(@"game.zip + game.zmi: OK", @"game.zip + game.zmi: OK", @"game.zip + game.zmi: OK")];
-            [lines addObject:[NSString stringWithFormat:
-                L(@"  arquivo %@ · conteúdo %@ em %u arquivos",
-                  @"  file %@ · content %@ across %u files",
-                  @"  archivo %@ · contenido %@ en %u archivos"),
-                s2_fmt_bytes(plan.archive_size), s2_fmt_bytes(plan.payload_size), plan.entries_included]];
-            [lines addObject:[NSString stringWithFormat:L(@"  packs: %@", @"  packs: %@", @"  packs: %@"),
-                              s2_pack_list_text(&plan)]];
-        } else {
-            [lines addObject:L(@"game.zip + game.zmi: PROBLEMA", @"game.zip + game.zmi: PROBLEM", @"game.zip + game.zmi: PROBLEMA")];
-            [lines addObject:[NSString stringWithFormat:@"  %@",
-                              s2_import_error_text(rc, err[0] ? [NSString stringWithUTF8String:err] : @"")]];
-            [lines addObject:L(@"  Importe o ZIP do jogo de novo para reconstruir os dois arquivos.",
-                               @"  Import the game ZIP again to rebuild both files.",
-                               @"  Importa el ZIP del juego otra vez para reconstruir ambos archivos.")];
-        }
+        rc = s2_import_verify(zipPath.fileSystemRepresentation, zmiPath.fileSystemRepresentation, &plan, err, sizeof err);
+        verified = YES;
         s2_import_free(&plan);
-    } else {
-        [lines addObject:L(@"game.zip + game.zmi: não encontrados", @"game.zip + game.zmi: not found", @"game.zip + game.zmi: no encontrados")];
     }
 
-    [lines addObject:@""];
-    [lines addObject:ready ? L(@"Tudo pronto para jogar.", @"Everything is ready to play.", @"Todo listo para jugar.")
-                           : L(@"Faltam arquivos obrigatórios (veja os ✗ acima).", @"Required files are missing (see the ✗ above).", @"Faltan archivos obligatorios (mira las ✗ de arriba).")];
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    if (!ready) {
+        [lines addObject:[NSString stringWithFormat:L(@"✗ Faltam arquivos: %@", @"✗ Missing files: %@", @"✗ Faltan archivos: %@"),
+                          [missing componentsJoinedByString:@", "]]];
+    } else if (verified && rc != S2_IMPORT_OK) {
+        [lines addObject:[NSString stringWithFormat:@"⚠ %@", s2_import_short_error(rc)]];
+    } else {
+        [lines addObject:L(@"✓ Pronto para jogar.", @"✓ Ready to play.", @"✓ Listo para jugar.")];
+    }
+    if (present.count) {
+        [lines addObject:@""];
+        [lines addObject:[present componentsJoinedByString:@" · "]];
+    }
+    [lines addObject:[NSString stringWithFormat:L(@"Packs: %@ no índice, %@ em pasta solta",
+                                                @"Packs: %@ in the index, %@ as loose folders",
+                                                @"Packs: %@ en el índice, %@ en carpeta suelta"),
+                      indexPacks.count ? [indexPacks componentsJoinedByString:@","] : L(@"nenhum", @"none", @"ninguno"),
+                      loose.count ? [loose componentsJoinedByString:@","] : L(@"nenhum", @"none", @"ninguno")]];
+    [lines addObject:[NSString stringWithFormat:L(@"Livre: %@", @"Free: %@", @"Libre: %@"), s2_fmt_bytes(s2_free_disk_bytes())]];
     return [lines componentsJoinedByString:@"\n"];
 }
 

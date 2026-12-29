@@ -69,7 +69,7 @@ The port supports touch controls for gameplay and camera navigation. The camera 
 | **Trackpad or mouse** | Move the pointer and interact using pointer input |
 | **Trackpad, two-finger swipe sideways** | Rotate the camera |
 | **Trackpad, two-finger swipe up or down** | Zoom in and out |
-| **Trackpad, three-finger drag up or down** | Tilt the camera (angle) |
+| **Trackpad, two-finger swipe up or down starting on the right edge** | Tilt the camera (angle) instead of zooming |
 | **Trackpad, hold `Option` or `Shift` and swipe** | Tilt the camera instead of zooming |
 
 The in-game HUD also provides controls for wall visibility, object rotation, pause, and game speed. Exact gestures and available controls may vary with device and game context.

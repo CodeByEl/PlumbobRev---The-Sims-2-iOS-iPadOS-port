@@ -11,6 +11,11 @@
 
 static NSString *const S2_WAHADINHO_URL    = @"https://github.com/Wahadinho/The-Sims-2-iOS-The-Sims-2-Legacy-Collection-for-iPad-OS";
 static NSString *const S2_ANDROID_PORT_URL = @"https://github.com/phys-winner/pc_decomp_ts2";
+/* 100% deixa a interface minuscula; no iPad ~225% e o confortavel, no iPhone 250%. */
+static NSInteger S2DefaultUiScale(void) {
+    return [[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad ? 225 : 250;
+}
+
 static NSString *const S2_CODEBYEL_REPO    = @"CodeByEl/PlumbobRev---The-Sims-2-iOS-iPadOS-port";
 static NSString *const S2_CODEBYEL_URL     = @"https://github.com/CodeByEl/PlumbobRev---The-Sims-2-iOS-iPadOS-port";
 static NSString *const S2_ANGLE_IOS_URL    = @"https://github.com/jm2/angle-ios";
@@ -1700,7 +1705,7 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
     [self.resolutionControl addTarget:self action:@selector(onResolutionChanged) forControlEvents:UIControlEventValueChanged];
 
     NSInteger storedUiScale = [[NSUserDefaults standardUserDefaults] integerForKey:@"S2UIScalePercent"];
-    if (storedUiScale < 100 || storedUiScale > 300) storedUiScale = 100;
+    if (storedUiScale < 100 || storedUiScale > 300) storedUiScale = S2DefaultUiScale();
     self.uiScaleLabel = [[UILabel alloc] init];
     self.uiScaleLabel.font = [UIFont systemFontOfSize:13];
     self.uiScaleLabel.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.85];
@@ -1711,18 +1716,20 @@ static void s2_import_progress_cb(double fraction, const char *detail, void *use
           @"Tamaño de la interfaz del juego: %ld%% (se aplica al iniciar)"), (long)storedUiScale];
     self.uiScaleSlider = [[UISlider alloc] init];
     self.uiScaleSlider.minimumValue = 100.0f;
-    self.uiScaleSlider.maximumValue = 250.0f;
+    self.uiScaleSlider.maximumValue = 300.0f;
     self.uiScaleSlider.value = (float)storedUiScale;
     self.uiScaleSlider.continuous = NO;
     [self.uiScaleSlider addTarget:self action:@selector(onUiScaleChanged:) forControlEvents:UIControlEventValueChanged];
     UILabel *uiScaleHint = [[UILabel alloc] init];
-    uiScaleHint.text = L(@"No iPhone, 150% ou mais deixa a interface do jogo confortável. No iPad, 100% a 125% costuma bastar.",
-                         @"On iPhone, 150% or more makes the game interface comfortable. On iPad, 100% to 125% is usually enough.",
-                         @"En iPhone, 150% o más hace cómoda la interfaz del juego. En iPad, 100% a 125% suele bastar.");
+    uiScaleHint.text = L(@"É uma escala: 100% deixa tudo pequeno. No iPad, 200% a 225% costuma ficar certo; no iPhone, 250% a 300%.",
+                         @"It is a scale: 100% makes everything small. On iPad, 200% to 225% is usually right; on iPhone, 250% to 300%.",
+                         @"Es una escala: 100% deja todo pequeño. En iPad, 200% a 225% suele quedar bien; en iPhone, 250% a 300%.");
     uiScaleHint.font = [UIFont systemFontOfSize:12];
     uiScaleHint.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.60];
     uiScaleHint.numberOfLines = 0;
-    UIButton *uiScaleResetBtn = [self makeActionBtn:L(@"Restaurar tamanho padrão (100%)", @"Reset to default size (100%)", @"Restaurar tamaño predeterminado (100%)")
+    UIButton *uiScaleResetBtn = [self makeActionBtn:[NSString stringWithFormat:
+                                                     L(@"Restaurar recomendado (%ld%%)", @"Reset to recommended (%ld%%)", @"Restaurar recomendado (%ld%%)"),
+                                                     (long)S2DefaultUiScale()]
                                                  bg:[[UIColor whiteColor] colorWithAlphaComponent:0.12]
                                                  fg:[UIColor whiteColor]
                                              action:@selector(onUiScaleResetTapped)];
@@ -2541,7 +2548,7 @@ static NSString *s2_import_short_error(int rc) {
 
 - (void)updateUiScaleLabel {
     NSInteger value = [[NSUserDefaults standardUserDefaults] integerForKey:@"S2UIScalePercent"];
-    if (value < 100 || value > 300) value = 100;
+    if (value < 100 || value > 300) value = S2DefaultUiScale();
     self.uiScaleLabel.text = [NSString stringWithFormat:
         L(@"Tamanho da interface do jogo: %ld%% (aplica ao iniciar)",
           @"Game interface size: %ld%% (applies next game launch)",
@@ -2551,15 +2558,16 @@ static NSString *s2_import_short_error(int rc) {
 - (void)onUiScaleChanged:(UISlider *)slider {
     NSInteger value = (NSInteger)((slider.value / 25.0f) + 0.5f) * 25;
     if (value < 100) value = 100;
-    if (value > 250) value = 250;
+    if (value > 300) value = 300;
     slider.value = (float)value;
     [[NSUserDefaults standardUserDefaults] setInteger:value forKey:@"S2UIScalePercent"];
     [self updateUiScaleLabel];
 }
 
 - (void)onUiScaleResetTapped {
-    [[NSUserDefaults standardUserDefaults] setInteger:100 forKey:@"S2UIScalePercent"];
-    self.uiScaleSlider.value = 100.0f;
+    NSInteger value = S2DefaultUiScale();
+    [[NSUserDefaults standardUserDefaults] setInteger:value forKey:@"S2UIScalePercent"];
+    self.uiScaleSlider.value = (float)value;
     [self updateUiScaleLabel];
 }
 

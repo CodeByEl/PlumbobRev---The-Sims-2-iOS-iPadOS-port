@@ -1025,7 +1025,7 @@ static NSString *s2p_keys_text(void) {
 
     UISlider *slider = [[UISlider alloc] init];
     slider.minimumValue = 100.0f;
-    slider.maximumValue = 250.0f;
+    slider.maximumValue = 300.0f;
     slider.value = (float)self.uiScaleValue;
     slider.continuous = NO;
     slider.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1069,7 +1069,7 @@ static NSString *s2p_keys_text(void) {
 - (void)onUiScaleSlider:(UISlider *)slider {
     int value = (int)(lroundf(slider.value / 25.0f) * 25);
     if (value < 100) value = 100;
-    if (value > 250) value = 250;
+    if (value > 300) value = 300;
     slider.value = (float)value;
     self.uiScaleValue = value;
     atomic_store(&g_ui_scale_pending, -1);

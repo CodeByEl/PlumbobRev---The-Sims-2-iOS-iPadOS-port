@@ -22,6 +22,7 @@ static void pulse_key(uint32_t vk) {
 @property (nonatomic, assign) BOOL scrollAxisLocked;
 @property (nonatomic, assign) BOOL scrollAxisYaw;
 @property (nonatomic, assign) BOOL hoverPeek;      /* dedo parado: cursor sem clique */
+@property (nonatomic, assign) CGFloat threeFingerAccum;
 @property (nonatomic, assign) BOOL previewActive;
 @property (nonatomic, assign) BOOL previewTouchOnWorld;
 @property (nonatomic, assign) BOOL hasPreviewPt;
@@ -86,6 +87,17 @@ static void pulse_key(uint32_t vk) {
         UIHoverGestureRecognizer *hover = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(onHover:)];
         hover.delegate = self;
         [self addGestureRecognizer:hover];
+
+        // Tres dedos no trackpad: angulo da camera
+        UIPanGestureRecognizer *threeFinger = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onThreeFingerPan:)];
+        threeFinger.minimumNumberOfTouches = 3;
+        threeFinger.maximumNumberOfTouches = 3;
+        threeFinger.allowedTouchTypes = @[@(UITouchTypeIndirectPointer)];
+        threeFinger.cancelsTouchesInView = NO;
+        threeFinger.delaysTouchesBegan = NO;
+        threeFinger.delaysTouchesEnded = NO;
+        threeFinger.delegate = self;
+        [self addGestureRecognizer:threeFinger];
 
         // Segurar o dedo parado: poe o cursor no ponto sem clicar, revelando o tooltip
         UILongPressGestureRecognizer *peek = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onHoverPeek:)];
@@ -284,6 +296,36 @@ static void pulse_key(uint32_t vk) {
 /* Trackpad / mouse: dois dedos (ou rodinha).
  * Horizontal gira a camera, vertical da zoom. Com Alt/Shift, ou com o modo
  * "Angulo" ligado no painel, o vertical inclina a camera em vez de dar zoom. */
+- (void)onThreeFingerPan:(UIPanGestureRecognizer *)rec {
+    // Inclina ao contrario? troque 1.0 por -1.0
+    const CGFloat PITCH_SIGN = 1.0;
+    // Aumente para inclinar mais rapido
+    const CGFloat PITCH_SCALE = 2.2;
+    CGSize size = self.bounds.size;
+
+    if (rec.state == UIGestureRecognizerStateBegan) {
+        self.threeFingerAccum = 0.0;
+        s2_touch_camera_contact(1);
+        ilog("[3dedos] inicio");
+        return;
+    }
+    if (rec.state == UIGestureRecognizerStateChanged) {
+        CGPoint delta = [rec translationInView:self];
+        [rec setTranslation:CGPointZero inView:self];
+        if (size.height <= 0 || fabs(delta.y) < 0.01) return;
+        self.threeFingerAccum += PITCH_SIGN * delta.y;
+        float pitch = (float)(-self.threeFingerAccum / size.height) * PITCH_SCALE;
+        if (fabsf(pitch) >= 0.0012f && s2_touch_camera(0.0f, 0.0f, 0.0f, 0.0f, pitch))
+            self.threeFingerAccum = 0.0;
+        return;
+    }
+    if (rec.state == UIGestureRecognizerStateEnded || rec.state == UIGestureRecognizerStateCancelled ||
+        rec.state == UIGestureRecognizerStateFailed) {
+        s2_touch_camera_contact(0);
+        self.threeFingerAccum = 0.0;
+    }
+}
+
 - (void)onHoverPeek:(UILongPressGestureRecognizer *)rec {
     CGPoint pt = [rec locationInView:self];
     switch (rec.state) {
